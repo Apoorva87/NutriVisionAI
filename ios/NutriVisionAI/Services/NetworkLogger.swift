@@ -8,6 +8,9 @@ final class NetworkLogger {
     static let shared = NetworkLogger()
 
     private var db: OpaquePointer?
+    /// SQLITE_TRANSIENT: makes SQLite copy bound text, since the NSString-backed
+    /// pointer is not guaranteed to outlive the bind call.
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private let queue = DispatchQueue(label: "com.nutrivisionai.networklogger", qos: .utility)
     private let maxEntries = 50
 
@@ -56,13 +59,13 @@ final class NetworkLogger {
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
             defer { sqlite3_finalize(stmt) }
 
-            sqlite3_bind_text(stmt, 1, (ts as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (provider as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (action as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 1, (ts as NSString).utf8String, -1, Self.sqliteTransient)
+            sqlite3_bind_text(stmt, 2, (provider as NSString).utf8String, -1, Self.sqliteTransient)
+            sqlite3_bind_text(stmt, 3, (action as NSString).utf8String, -1, Self.sqliteTransient)
             sqlite3_bind_int(stmt, 4, Int32(durationMs))
-            sqlite3_bind_text(stmt, 5, (status as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 5, (status as NSString).utf8String, -1, Self.sqliteTransient)
             if let err = errorMessage {
-                sqlite3_bind_text(stmt, 6, (err as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 6, (err as NSString).utf8String, -1, Self.sqliteTransient)
             } else {
                 sqlite3_bind_null(stmt, 6)
             }

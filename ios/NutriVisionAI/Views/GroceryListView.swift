@@ -12,6 +12,7 @@ struct GroceryListView: View {
     @State private var customItemName = ""
     @State private var customItemQty = ""
     @State private var addedItemNames: Set<String> = []
+    @State private var showClearAllConfirm = false
 
     var body: some View {
         NavigationStack {
@@ -68,6 +69,29 @@ struct GroceryListView: View {
                 ForEach(0..<4, id: \.self) { _ in
                     ShimmerRect()
                 }
+            } else if suggestions.isEmpty && !FoodAnalysisService.shared.isActiveProviderConfigured {
+                VStack(spacing: 8) {
+                    Image(systemName: "key.fill")
+                        .font(.title2)
+                        .foregroundStyle(Theme.textMuted)
+                    Text("Set up an AI provider")
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("Add an API key in Settings to get AI grocery suggestions.")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Theme.textSecondary)
+                    NavigationLink("Open Settings") {
+                        SettingsView()
+                    }
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.accent)
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
             } else {
                 if let error = errorMessage {
                     Text(error)
@@ -104,7 +128,8 @@ struct GroceryListView: View {
         .padding()
         .themedCard()
         .task {
-            if suggestions.isEmpty {
+            // Skip auto-generation until a provider is configured (the setup prompt is shown instead).
+            if suggestions.isEmpty && FoodAnalysisService.shared.isActiveProviderConfigured {
                 await generateList()
             }
         }
@@ -139,8 +164,7 @@ struct GroceryListView: View {
                             reloadCart()
                         }
                         Button("Clear All", role: .destructive) {
-                            GroceryCartStore.shared.clearAll()
-                            reloadCart()
+                            showClearAllConfirm = true
                         }
                     } label: {
                         Image(systemName: "trash")
@@ -214,6 +238,17 @@ struct GroceryListView: View {
         }
         .padding()
         .themedCard()
+        .confirmationDialog(
+            "Remove all \(cartItems.count) items from your cart?",
+            isPresented: $showClearAllConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear All", role: .destructive) {
+                GroceryCartStore.shared.clearAll()
+                reloadCart()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     /// Convert unchecked cart items into raw-text lines suitable for iBuyGrocery's /items endpoint.
@@ -231,6 +266,11 @@ struct GroceryListView: View {
     // MARK: - Actions
 
     private func generateList() async {
+        // Don't fire a request that can only fail; the setup prompt / this message points to Settings.
+        guard FoodAnalysisService.shared.isActiveProviderConfigured else {
+            errorMessage = "Add an API key for your AI provider in Settings to generate suggestions."
+            return
+        }
         isLoading = true
         errorMessage = nil
 
@@ -258,15 +298,19 @@ struct GroceryListView: View {
                 prompt: prompt,
                 userMessage: "Generate the grocery list now."
             )
-            if let jsonStart = content.firstIndex(of: "["),
-               let jsonEnd = content.lastIndex(of: "]") {
-                let jsonString = String(content[jsonStart...jsonEnd])
-                if let data = jsonString.data(using: .utf8) {
-                    let decoded = try JSONDecoder().decode([GroceryAISuggestion].self, from: data)
-                    suggestions = sortedSuggestions(decoded)
-                    Self.cachedSuggestions = suggestions
-                }
+            // Decode each element independently so one malformed entry doesn't drop the list;
+            // dedupe by name since the item name is the row identity.
+            var seen = Set<String>()
+            let decoded = (FoodAnalysisService.decodeLLMArray(GroceryAISuggestion.self, from: content) ?? [])
+                .filter { seen.insert($0.item.lowercased()).inserted }
+            if decoded.isEmpty {
+                errorMessage = "The AI didn't return any usable grocery items. Tap refresh to try again."
+            } else {
+                suggestions = sortedSuggestions(decoded)
+                Self.cachedSuggestions = suggestions
             }
+        } catch let error where error.isCancellationError {
+            // View went away mid-request — not an error worth showing.
         } catch {
             errorMessage = error.localizedDescription
         }

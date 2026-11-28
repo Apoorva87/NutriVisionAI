@@ -158,9 +158,37 @@ final class FoodAnalysisService: ObservableObject {
                 LLMMessage(role: "system", content: prompt),
                 LLMMessage(role: "user", content: userMessage),
             ]
-            let model = UserDefaults.standard.string(forKey: "model_provider") ?? "default"
-            return try await APIClient.shared.llmChat(model: model, messages: messages)
+            return try await APIClient.shared.llmChat(model: Self.lmStudioChatModel, messages: messages)
         }
+    }
+
+    /// LM Studio model for server-mode text chat. SettingsView mirrors the backend's
+    /// portion/vision model into these keys; same preference order as the backend's food lookup.
+    static var lmStudioChatModel: String {
+        let ud = UserDefaults.standard
+        let candidates = [ud.string(forKey: "lmstudio_portion_model"), ud.string(forKey: "lmstudio_vision_model")]
+        return candidates
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "default"
+    }
+
+    static let defaultOpenAIBaseURL = "https://api.openai.com/v1"
+
+    /// Single source of truth for the OpenAI(-compatible) base URL, used by both
+    /// image analysis and text chat. Empty/unset falls back to api.openai.com.
+    static var openAIBaseURL: String {
+        let raw = (UserDefaults.standard.string(forKey: "openai_base_url") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = raw.isEmpty ? defaultOpenAIBaseURL : raw
+        while base.hasSuffix("/") { base.removeLast() }
+        return base
+    }
+
+    static func openAIChatCompletionsURL() throws -> URL {
+        guard let url = URL(string: "\(openAIBaseURL)/chat/completions") else {
+            throw AnalysisError.providerUnavailable("Invalid OpenAI base URL. Check Settings.")
+        }
+        return url
     }
 
     private func cloudChat(prompt: String, userMessage: String) async throws -> String {
@@ -225,8 +253,7 @@ final class FoodAnalysisService: ObservableObject {
             throw AnalysisError.providerUnavailable("OpenAI API key not configured")
         }
         let model = UserDefaults.standard.string(forKey: "openai_model") ?? "gpt-4o-mini"
-        let base = UserDefaults.standard.string(forKey: "openai_base_url") ?? "https://api.openai.com/v1"
-        let url = URL(string: "\(base)/chat/completions")!
+        let url = try Self.openAIChatCompletionsURL()
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -466,6 +493,42 @@ final class AppleFoundationAnalysisProvider: FoodAnalysisProvider {
     }
 }
 #endif
+
+// MARK: - LLM JSON array parsing
+
+private struct LossyLLMElement<Wrapped: Decodable>: Decodable {
+    let value: Wrapped?
+    init(from decoder: Decoder) throws {
+        value = try? Wrapped(from: decoder)
+    }
+}
+
+extension FoodAnalysisService {
+    /// Extracts the outermost JSON array from an LLM reply and decodes each element
+    /// independently, dropping malformed ones. Returns nil when no JSON array is found.
+    static func decodeLLMArray<T: Decodable>(_ type: T.Type, from content: String) -> [T]? {
+        guard let start = content.firstIndex(of: "["),
+              let end = content.lastIndex(of: "]"),
+              start < end,
+              let data = String(content[start...end]).data(using: .utf8),
+              let wrapped = try? JSONDecoder().decode([LossyLLMElement<T>].self, from: data) else {
+            return nil
+        }
+        return wrapped.compactMap(\.value)
+    }
+}
+
+// MARK: - Cancellation
+
+extension Error {
+    /// True for Swift task cancellation and URLSession's `URLError(.cancelled)`;
+    /// both are normal SwiftUI `.task`/`.refreshable` lifecycle events, not user-facing errors.
+    var isCancellationError: Bool {
+        if self is CancellationError { return true }
+        if let urlError = self as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+}
 
 // MARK: - Analysis Errors
 

@@ -23,7 +23,9 @@ struct MealSuggestionsView: View {
 
     private var suggestionsGrouped: [(slot: String, icon: String, budget: Int, options: [MealSuggestion])] {
         remainingSlots.compactMap { slot in
-            let options = suggestions.filter { $0.meal == slot.name }.sorted { $0.option < $1.option }
+            let options = suggestions
+                .filter { $0.meal.caseInsensitiveCompare(slot.name) == .orderedSame }
+                .sorted { $0.option < $1.option }
             let budget = Int(Double(calorieBudget) * slot.calorieShare)
             return (slot.name, slot.icon, budget, options)
         }
@@ -203,14 +205,16 @@ struct MealSuggestionsView: View {
                 prompt: prompt,
                 userMessage: "Generate meal suggestions now."
             )
-            // Parse JSON array from content
-            if let jsonStart = content.firstIndex(of: "["),
-               let jsonEnd = content.lastIndex(of: "]") {
-                let jsonString = String(content[jsonStart...jsonEnd])
-                if let data = jsonString.data(using: .utf8) {
-                    suggestions = try JSONDecoder().decode([MealSuggestion].self, from: data)
-                }
+            // Decode each element independently so one malformed entry doesn't drop the plan.
+            let decoded = FoodAnalysisService.decodeLLMArray(MealSuggestion.self, from: content) ?? []
+            let slotNames = Set(remainingSlots.map { $0.name.lowercased() })
+            if decoded.contains(where: { slotNames.contains($0.meal.lowercased()) }) {
+                suggestions = decoded
+            } else {
+                errorMessage = "The AI didn't return any usable meal suggestions. Tap Retry to try again."
             }
+        } catch let error where error.isCancellationError {
+            // View went away mid-request — not an error worth showing.
         } catch {
             errorMessage = error.localizedDescription
         }

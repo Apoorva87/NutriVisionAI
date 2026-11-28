@@ -18,12 +18,11 @@ Multi-platform nutrition tracking app with AI food recognition.
 └── site/           # Old static HTML (deprecated, kept for reference)
 ```
 
-## Two API layers
+## API layer
 
-- **Legacy routes** (`/api/meals`, `/auth/session`, etc.) — used by current web JS. Form-encoded, cookie auth. Do not break these.
-- **Versioned API** (`/api/v1/*`) — clean JSON-only, supports Bearer token auth. Used by iOS and new clients.
-
-Both coexist. The v1 API is the canonical one for new development.
+- **Versioned API** (`/api/v1/*`) — JSON-only, Bearer token or cookie auth. Used by both iOS and the web JS; it is the only JSON API.
+- `main.py` itself only serves the Jinja2 HTML pages (`/`, `/analyze`, `/log`, `/history`, `/settings`, `/admin/*`). The old form-encoded routes (`/api/meals`, `/auth/session`) no longer exist; only the dead `index.html` template still references them.
+- Every `/api/v1` error is `{"error": "..."}` (see the exception handlers in `main.py`) — that is what iOS `APIClient` decodes.
 
 ## Key conventions
 
@@ -32,6 +31,9 @@ Both coexist. The v1 API is the canonical one for new development.
 - `schemas.py` is the shared contract. When you change a schema, update the matching Swift struct in `ios/NutriVisionAI/Models/NutritionModels.swift`.
 - Database is SQLite with WAL mode. No migrations framework — schema is in `db.py:init_db()`.
 - Tests: `pytest` for backend. Run with `.venv/bin/python -m pytest tests/ -v`.
+- Foreign keys are NOT enabled (the id-0 fallback user would violate them), so `ON DELETE CASCADE` never fires — delete child rows explicitly.
+- Uploads are served from `/uploads` on the app origin: always store them via `app/api/uploads.py:save_image_upload` (extension allowlist).
+- App icon: edit `scripts/render_app_icon.py` (source of truth) and re-run it; it regenerates `assets/brand/app-icon.svg`, the iOS 1024px icon and the web favicons.
 
 ## Running
 

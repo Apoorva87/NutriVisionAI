@@ -18,9 +18,13 @@ private enum ModelTestStatus: Equatable {
 
 private struct CloudProviderSheet: View {
     let provider: String
+    /// Called after the config is saved; the parent commits the provider switch here.
+    var onSave: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
     @State private var apiKey: String = ""
+    @State private var hasStoredKey = false
+    @State private var showRemoveKeyConfirm = false
     @State private var selectedModel: String = ""
     @State private var baseURL: String = ""
     @State private var isTesting = false
@@ -112,6 +116,15 @@ private struct CloudProviderSheet: View {
                         .autocorrectionDisabled()
                         .foregroundStyle(Theme.textPrimary)
 
+                    if hasStoredKey {
+                        Button(role: .destructive) {
+                            showRemoveKeyConfirm = true
+                        } label: {
+                            Label("Remove saved key", systemImage: "trash")
+                                .foregroundStyle(Theme.destructive)
+                        }
+                    }
+
                     if let url = apiKeyURL {
                         Link(destination: url) {
                             HStack(spacing: 8) {
@@ -201,7 +214,7 @@ private struct CloudProviderSheet: View {
                         Text("Base URL (optional)")
                             .foregroundStyle(Theme.textMuted)
                     } footer: {
-                        Text("Override for OpenAI-compatible APIs")
+                        Text("Override for OpenAI-compatible APIs. Leave empty to use api.openai.com.")
                             .foregroundStyle(Theme.textMuted)
                     }
                     .listRowBackground(Theme.cardSurface)
@@ -283,8 +296,17 @@ private struct CloudProviderSheet: View {
                         .foregroundStyle(Theme.accent)
                 }
             }
+            .confirmationDialog("Remove the saved \(providerTitle) API key?", isPresented: $showRemoveKeyConfirm, titleVisibility: .visible) {
+                Button("Remove Key", role: .destructive) {
+                    try? KeychainHelper.delete(key: "\(provider)_api_key")
+                    apiKey = ""
+                    hasStoredKey = false
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             .onAppear {
                 apiKey = KeychainHelper.read(key: "\(provider)_api_key") ?? ""
+                hasStoredKey = !apiKey.isEmpty
                 baseURL = UserDefaults.standard.string(forKey: "\(provider)_base_url") ?? ""
                 selectedModel = UserDefaults.standard.string(forKey: "\(provider)_model") ?? models.first ?? ""
             }
@@ -298,10 +320,15 @@ private struct CloudProviderSheet: View {
             try? KeychainHelper.save(key: "\(provider)_api_key", value: trimmedKey)
         }
         UserDefaults.standard.set(selectedModel, forKey: "\(provider)_model")
-        if !baseURL.isEmpty {
-            UserDefaults.standard.set(baseURL, forKey: "\(provider)_base_url")
+        let trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedBaseURL.isEmpty {
+            // Clearing the field restores the provider's default endpoint.
+            UserDefaults.standard.removeObject(forKey: "\(provider)_base_url")
+        } else {
+            UserDefaults.standard.set(trimmedBaseURL, forKey: "\(provider)_base_url")
         }
         isSaving = false
+        onSave()
         dismiss()
     }
 
@@ -348,7 +375,11 @@ private struct CloudProviderSheet: View {
                 let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model)?key=\(apiKey)")!
                 request = URLRequest(url: url)
             case "openai":
-                let url = URL(string: "https://api.openai.com/v1/models/\(model)")!
+                // Test against the base URL being edited, so OpenAI-compatible endpoints work.
+                var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                if base.isEmpty { base = FoodAnalysisService.defaultOpenAIBaseURL }
+                while base.hasSuffix("/") { base.removeLast() }
+                guard let url = URL(string: "\(base)/models/\(model)") else { return .failed("bad base URL") }
                 request = URLRequest(url: url)
                 request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             case "openrouter":
@@ -433,7 +464,8 @@ struct SettingsView: View {
     @State private var proteinGoal: String = ""
     @State private var carbsGoal: String = ""
     @State private var fatGoal: String = ""
-    @State private var modelProvider: String = "google"
+    // Seeded from the live provider so Save never silently switches providers.
+    @State private var modelProvider: String = SettingsView.providerKey(for: FoodAnalysisService.shared.currentProvider)
     @State private var lmstudioBaseUrl: String = ""
     @State private var lmstudioVisionModel: String = ""
     @State private var lmstudioPortionModel: String = ""
@@ -453,9 +485,10 @@ struct SettingsView: View {
     @State private var selectedTimezone: String = AppTimeZone.current.identifier
 
     // Multi-provider
-    @State private var selectedLLMProvider: String = "google"
+    @State private var selectedLLMProvider: String = SettingsView.providerKey(for: FoodAnalysisService.shared.currentProvider)
     @State private var showProviderSheet: ProviderSheet? = nil
     @State private var logCount: Int = 0
+    @State private var showLogoutConfirm = false
 
     private var initials: String {
         guard let name = currentUser?.name else { return "?" }
@@ -471,7 +504,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // Account Section
+                // Account Section (server mode only — cloud mode has no backend account)
+                if !analysisService.isCloudMode {
                 Section {
                     if let user = currentUser, !(user.isSystem ?? true) {
                         HStack(spacing: 12) {
@@ -493,9 +527,11 @@ struct SettingsView: View {
                                     .foregroundStyle(Theme.textSecondary)
                             }
                             Spacer()
+                            // Borderless so only the button (not the whole row) is tappable.
                             Button("Log out") {
-                                logout()
+                                showLogoutConfirm = true
                             }
+                            .buttonStyle(.borderless)
                             .foregroundStyle(Theme.destructive)
                         }
                     } else {
@@ -522,6 +558,7 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.textMuted)
                 }
                 .listRowBackground(Theme.cardSurface)
+                }
 
                 // Nutrition Goals Section
                 Section {
@@ -591,12 +628,10 @@ struct SettingsView: View {
                         subtitle: "LM Studio / Ollama",
                         isActive: selectedLLMProvider == "lmstudio"
                     ) {
-                        selectedLLMProvider = "lmstudio"
-                        modelProvider = "lmstudio"
-                        analysisService.currentProvider = .backend
+                        commitProvider("lmstudio")
                     }
 
-                    if selectedLLMProvider == "lmstudio" {
+                    if selectedLLMProvider == "lmstudio" && !analysisService.isCloudMode {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Base URL")
                                 .font(.caption)
@@ -641,10 +676,7 @@ struct SettingsView: View {
                         subtitle: "GPT-4o, GPT-4o mini",
                         isActive: selectedLLMProvider == "openai"
                     ) {
-                        selectedLLMProvider = "openai"
-                        modelProvider = "openai"
-                        analysisService.currentProvider = .openai
-                        showProviderSheet = ProviderSheet(id: "openai")
+                        selectCloudProvider("openai")
                     }
 
                     providerCard(
@@ -654,10 +686,7 @@ struct SettingsView: View {
                         subtitle: "Gemini 2.5 / 3.x (free)",
                         isActive: selectedLLMProvider == "google"
                     ) {
-                        selectedLLMProvider = "google"
-                        modelProvider = "google"
-                        analysisService.currentProvider = .gemini
-                        showProviderSheet = ProviderSheet(id: "google")
+                        selectCloudProvider("google")
                     }
 
                     providerCard(
@@ -667,10 +696,7 @@ struct SettingsView: View {
                         subtitle: "Free models \u{00b7} Gemma, Nemotron, Qwen",
                         isActive: selectedLLMProvider == "openrouter"
                     ) {
-                        selectedLLMProvider = "openrouter"
-                        modelProvider = "openrouter"
-                        analysisService.currentProvider = .openrouter
-                        showProviderSheet = ProviderSheet(id: "openrouter")
+                        selectCloudProvider("openrouter")
                     }
 
                     providerCard(
@@ -678,12 +704,9 @@ struct SettingsView: View {
                         iconGradient: [Color(red: 217/255, green: 119/255, blue: 6/255), Color(red: 245/255, green: 158/255, blue: 11/255)],
                         title: "Anthropic",
                         subtitle: "Claude Sonnet / Haiku",
-                        isActive: selectedLLMProvider == "anthropic"
-                    ) {
-                        selectedLLMProvider = "anthropic"
-                        modelProvider = "anthropic"
-                        showProviderSheet = ProviderSheet(id: "anthropic")
-                    }
+                        isActive: false,
+                        comingSoon: true
+                    ) {}
 
                     Picker("Portion Style", selection: $portionStyle) {
                         Text("Quick").tag("quick")
@@ -700,7 +723,8 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.textMuted)
                 }
 
-                // Server Configuration Section
+                // Server Configuration Section (server mode only)
+                if !analysisService.isCloudMode {
                 Section {
                     Button {
                         serverURL = APIClient.shared.baseURL
@@ -725,6 +749,7 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.textMuted)
                 }
                 .listRowBackground(Theme.cardSurface)
+                }
 
                 // Region / Timezone
                 Section {
@@ -871,6 +896,14 @@ struct SettingsView: View {
                 await loadCurrentUser()
                 logCount = NetworkLogger.shared.entryCount()
             }
+            .onChange(of: analysisService.isCloudMode) { _, isCloud in
+                // Switching to Local Server reveals the account row; fetch who's signed in.
+                if !isCloud { Task { await loadCurrentUser() } }
+            }
+            .confirmationDialog("Log out of \(currentUser?.name ?? "your account")?", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+                Button("Log out", role: .destructive) { logout() }
+                Button("Cancel", role: .cancel) {}
+            }
             .alert("Error", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -913,7 +946,7 @@ struct SettingsView: View {
                 })
             }
             .sheet(item: $showProviderSheet) { sheet in
-                CloudProviderSheet(provider: sheet.id)
+                CloudProviderSheet(provider: sheet.id, onSave: { commitProvider(sheet.id) })
             }
         }
     }
@@ -921,7 +954,7 @@ struct SettingsView: View {
     // MARK: - Provider Card
 
     @ViewBuilder
-    private func providerCard(icon: String, iconGradient: [Color], title: String, subtitle: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+    private func providerCard(icon: String, iconGradient: [Color], title: String, subtitle: String, isActive: Bool, comingSoon: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
@@ -934,16 +967,62 @@ struct SettingsView: View {
                     Text(subtitle).font(.caption).foregroundStyle(Theme.textMuted)
                 }
                 Spacer()
-                if isActive {
+                if comingSoon {
+                    Text("Coming soon").font(.caption2).foregroundStyle(Theme.textMuted)
+                } else if isActive {
                     Image(systemName: "checkmark").foregroundStyle(Theme.accent)
                 } else {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.textMuted)
                 }
             }
+            .opacity(comingSoon ? 0.5 : 1)
         }
+        .disabled(comingSoon)
         .listRowBackground(isActive ? Theme.accent.opacity(0.06) : Theme.cardSurface)
-        .accessibilityLabel("\(title), \(subtitle), \(isActive ? "active" : "inactive")")
-        .accessibilityHint("Double tap to select this provider")
+        .accessibilityLabel("\(title), \(subtitle), \(comingSoon ? "coming soon" : (isActive ? "active" : "inactive"))")
+        .accessibilityHint(comingSoon ? "" : "Double tap to select this provider")
+    }
+
+    // MARK: - Provider selection
+
+    /// Settings string for a provider type (inverse of `FoodAnalysisService.syncFromSettings`).
+    private static func providerKey(for type: AnalysisProviderType) -> String {
+        switch type {
+        case .openai: return "openai"
+        case .gemini: return "google"
+        case .openrouter: return "openrouter"
+        case .backend: return "lmstudio"
+        case .appleFoundation: return "apple"  // no settings string; syncFromSettings ignores it
+        }
+    }
+
+    /// Opens the provider's config sheet. Switches immediately only if a key is already
+    /// saved; otherwise the switch happens when the sheet is saved (Cancel keeps the old provider).
+    private func selectCloudProvider(_ id: String) {
+        if !(KeychainHelper.read(key: "\(id)_api_key") ?? "").isEmpty {
+            commitProvider(id)
+        }
+        showProviderSheet = ProviderSheet(id: id)
+    }
+
+    private func commitProvider(_ id: String) {
+        selectedLLMProvider = id
+        modelProvider = id
+        analysisService.syncFromSettings(id)
+    }
+
+    /// Mirrors the backend's LM Studio models locally so server-mode text chat
+    /// (`FoodAnalysisService.lmStudioChatModel`) sends a real model name.
+    private func persistLMStudioModels(removeEmpty: Bool) {
+        let ud = UserDefaults.standard
+        for (value, key) in [(lmstudioVisionModel, "lmstudio_vision_model"), (lmstudioPortionModel, "lmstudio_portion_model")] {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                ud.set(trimmed, forKey: key)
+            } else if removeEmpty {
+                ud.removeObject(forKey: key)
+            }
+        }
     }
 
     // MARK: - Data Loading
@@ -967,15 +1046,16 @@ struct SettingsView: View {
             proteinGoal = String(response.proteinG)
             carbsGoal = String(response.carbsG)
             fatGoal = String(response.fatG)
-            modelProvider = response.modelProvider ?? "google"
+            modelProvider = response.modelProvider ?? Self.providerKey(for: analysisService.currentProvider)
             selectedLLMProvider = modelProvider
             analysisService.syncFromSettings(modelProvider)
             lmstudioBaseUrl = response.lmstudioBaseUrl ?? "http://localhost:1234"
             lmstudioVisionModel = response.lmstudioVisionModel ?? ""
             lmstudioPortionModel = response.lmstudioPortionModel ?? ""
             portionStyle = response.portionEstimationStyle ?? "quick"
-        } catch is CancellationError {
-            // Normal SwiftUI task lifecycle — ignore silently
+            persistLMStudioModels(removeEmpty: true)
+        } catch let error where error.isCancellationError {
+            // Normal SwiftUI task lifecycle (CancellationError or URLError.cancelled) — ignore silently
         } catch {
             // Backend unreachable — fall back to local settings
             loadLocalSettings()
@@ -993,6 +1073,10 @@ struct SettingsView: View {
         proteinGoal = String(pro > 0 ? pro : 150)
         carbsGoal = String(carb > 0 ? carb : 200)
         fatGoal = String(fat > 0 ? fat : 65)
+        // Reflect the live provider; otherwise Save would sync the "google" default.
+        let current = Self.providerKey(for: analysisService.currentProvider)
+        modelProvider = current
+        selectedLLMProvider = current
     }
 
     private func loadCurrentUser() async {
@@ -1041,6 +1125,8 @@ struct SettingsView: View {
             }
             return
         }
+
+        persistLMStudioModels(removeEmpty: false)
 
         Task {
             do {

@@ -7,6 +7,7 @@ struct HistoryView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var selectedDays = 14
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -40,7 +41,7 @@ struct HistoryView: View {
                             TopFoodsSection(topFoods: data.topFoods)
 
                             // Meals by day
-                            MealsByDaySection(groupedMeals: data.groupedMeals)
+                            MealsByDaySection(groupedMeals: data.groupedMeals, onLogAgain: logAgain)
                         }
                         .padding()
                     }
@@ -67,11 +68,30 @@ struct HistoryView: View {
                     Task { await loadHistory() }
                 }
             }
+            .alert("Something Went Wrong", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
+            }
         }
     }
 
-    private func loadHistory() async {
-        isLoading = true
+    private func logAgain(_ meal: MealRecord) {
+        Task {
+            do {
+                try await MealActions.logAgain(meal)
+                await loadHistory(showSpinner: false)
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadHistory(showSpinner: Bool = true) async {
+        if showSpinner { isLoading = true }
         errorMessage = nil
 
         if FoodAnalysisService.shared.isCloudMode {
@@ -152,10 +172,7 @@ struct CalorieTrendChart: View {
             }
 
             // Parse date (dates are already in local timezone from SQLite)
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            formatter.timeZone = AppTimeZone.current
-            guard let date = formatter.date(from: dateString) else { return nil }
+            guard let date = AppTimeZone.parseDay(dateString) else { return nil }
 
             // Also get protein, carbs, fat
             var protein = 0.0
@@ -359,6 +376,7 @@ struct TopFoodItem {
 
 struct MealsByDaySection: View {
     let groupedMeals: [String: [MealRecord]]
+    let onLogAgain: (MealRecord) -> Void
 
     private var sortedDates: [String] {
         groupedMeals.keys.sorted().reversed()
@@ -376,7 +394,7 @@ struct MealsByDaySection: View {
                     .foregroundStyle(Theme.textSecondary)
             } else {
                 ForEach(sortedDates, id: \.self) { dateString in
-                    DayMealsCard(dateString: dateString, meals: groupedMeals[dateString] ?? [])
+                    DayMealsCard(dateString: dateString, meals: groupedMeals[dateString] ?? [], onLogAgain: onLogAgain)
                 }
             }
         }
@@ -386,14 +404,12 @@ struct MealsByDaySection: View {
 struct DayMealsCard: View {
     let dateString: String
     let meals: [MealRecord]
+    let onLogAgain: (MealRecord) -> Void
 
     @State private var isExpanded = false
 
     private var formattedDate: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = AppTimeZone.current
-        guard let date = formatter.date(from: dateString) else { return dateString }
+        guard let date = AppTimeZone.parseDay(dateString) else { return dateString }
 
         let displayFormatter = DateFormatter()
         displayFormatter.dateStyle = .medium
@@ -469,6 +485,14 @@ struct DayMealsCard: View {
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button {
+                            onLogAgain(meal)
+                        } label: {
+                            Label("Log Again", systemImage: "arrow.clockwise")
+                        }
+                    }
 
                     if meal.id != meals.last?.id {
                         Divider().overlay(Color.white.opacity(0.04))
@@ -480,15 +504,8 @@ struct DayMealsCard: View {
         .themedCard()
     }
 
-    private func formatTime(_ isoString: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: isoString) else { return "" }
-
-        let timeFormatter = DateFormatter()
-        timeFormatter.timeStyle = .short
-        timeFormatter.timeZone = AppTimeZone.current
-        return timeFormatter.string(from: date)
+    private func formatTime(_ timestamp: String) -> String {
+        AppTimeZone.timeString(from: timestamp) ?? ""
     }
 }
 

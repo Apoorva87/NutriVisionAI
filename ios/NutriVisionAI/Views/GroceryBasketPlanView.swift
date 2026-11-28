@@ -40,7 +40,9 @@ struct GroceryBasketPlanView: View {
         .navigationTitle("Basket Plan")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
-        .task { await reload() }
+        // Keyed on mode: switching cancels the in-flight request, so a late reply
+        // can't overwrite the plan for the newly selected mode.
+        .task(id: mode) { await reload() }
         .refreshable { await reload() }
     }
 
@@ -72,7 +74,6 @@ struct GroceryBasketPlanView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: mode) { _, _ in Task { await reload() } }
                 .padding(.horizontal)
 
                 VStack(spacing: 4) {
@@ -87,6 +88,21 @@ struct GroceryBasketPlanView: View {
                 .padding()
                 .themedCard()
                 .padding(.horizontal)
+
+                if plan.buckets.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("No priced items yet")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Stores may still be searching. Pull to refresh.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .themedCard()
+                    .padding(.horizontal)
+                }
 
                 ForEach(plan.buckets) { bucket in
                     VStack(alignment: .leading, spacing: 6) {
@@ -170,12 +186,21 @@ struct GroceryBasketPlanView: View {
         do {
             async let planTask = IBuyGroceryClient.shared.basket(listId: listId, mode: mode)
             async let storesTask = IBuyGroceryClient.shared.basketStores(listId: listId)
-            plan = try await planTask
+            let newPlan = try await planTask
+            guard !Task.isCancelled else { return }
+            plan = newPlan
             do {
-                stores = try await storesTask
+                let newStores = try await storesTask
+                guard !Task.isCancelled else { return }
+                stores = newStores
+            } catch let error where error.isCancellationError {
+                return
             } catch {
                 errorMessage = error.localizedDescription
             }
+        } catch let error where error.isCancellationError {
+            // Superseded by a newer mode selection (or the view went away).
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -235,10 +260,28 @@ struct GroceryBasketStoreView: View {
                     .padding()
                 }
             } else if let err = errorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(Theme.destructive)
-                    .padding()
+                VStack(spacing: 10) {
+                    Text(err)
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Theme.destructive)
+                    Button("Retry") { Task { await load() } }
+                        .buttonStyle(.bordered)
+                }
+                .padding()
+            } else if plan != nil {
+                // Plan loaded but has no buckets — previously this fell through to an endless spinner.
+                VStack(spacing: 10) {
+                    Image(systemName: "cart")
+                        .font(.largeTitle)
+                        .foregroundStyle(Theme.textMuted)
+                    Text("No items priced at \(store.storeName) yet")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textPrimary)
+                    Button("Retry") { Task { await load() } }
+                        .buttonStyle(.bordered)
+                }
+                .padding()
             } else {
                 ProgressView()
             }
@@ -246,12 +289,17 @@ struct GroceryBasketStoreView: View {
         .navigationTitle(store.storeName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
-        .task {
-            do {
-                plan = try await IBuyGroceryClient.shared.basket(listId: listId, mode: "store", storeId: store.storeId)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+        .task { await load() }
+    }
+
+    private func load() async {
+        errorMessage = nil
+        do {
+            plan = try await IBuyGroceryClient.shared.basket(listId: listId, mode: "store", storeId: store.storeId)
+        } catch let error where error.isCancellationError {
+            // View went away mid-request.
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

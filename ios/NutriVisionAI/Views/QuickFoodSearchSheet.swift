@@ -24,6 +24,7 @@ struct QuickFoodSearchSheet: View {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(Theme.textMuted)
                         }
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(10)
@@ -58,6 +59,7 @@ struct QuickFoodSearchSheet: View {
                                     .font(.title3)
                                     .foregroundStyle(Theme.successStart)
                             }
+                            .accessibilityLabel("Add \(food.canonicalName)")
                         }
                         .listRowBackground(Theme.cardSurface)
                     }

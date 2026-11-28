@@ -8,6 +8,9 @@ final class GroceryCartStore {
     static let shared = GroceryCartStore()
 
     private var db: OpaquePointer?
+    /// SQLITE_TRANSIENT: makes SQLite copy bound text, since the NSString-backed
+    /// pointer is not guaranteed to outlive the bind call.
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private let queue = DispatchQueue(label: "com.nutrivisionai.grocerystore", qos: .userInitiated)
 
     private init() {
@@ -50,7 +53,7 @@ final class GroceryCartStore {
             var checkStmt: OpaquePointer?
             let checkSQL = "SELECT COUNT(*) FROM cart_items WHERE LOWER(name) = LOWER(?);"
             if sqlite3_prepare_v2(db, checkSQL, -1, &checkStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(checkStmt, 1, (name as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(checkStmt, 1, (name as NSString).utf8String, -1, Self.sqliteTransient)
                 if sqlite3_step(checkStmt) == SQLITE_ROW && sqlite3_column_int(checkStmt, 0) > 0 {
                     sqlite3_finalize(checkStmt)
                     return
@@ -64,11 +67,11 @@ final class GroceryCartStore {
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
             defer { sqlite3_finalize(stmt) }
 
-            sqlite3_bind_text(stmt, 1, (name as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (quantity as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (hints as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 1, (name as NSString).utf8String, -1, Self.sqliteTransient)
+            sqlite3_bind_text(stmt, 2, (quantity as NSString).utf8String, -1, Self.sqliteTransient)
+            sqlite3_bind_text(stmt, 3, (hints as NSString).utf8String, -1, Self.sqliteTransient)
             sqlite3_bind_int(stmt, 4, isCustom ? 1 : 0)
-            sqlite3_bind_text(stmt, 5, (ts as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 5, (ts as NSString).utf8String, -1, Self.sqliteTransient)
 
             if sqlite3_step(stmt) == SQLITE_DONE {
                 itemId = Int(sqlite3_last_insert_rowid(db))

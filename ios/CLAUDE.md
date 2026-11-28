@@ -136,9 +136,9 @@ The backend uses session tokens. The iOS app uses Bearer token auth.
    - Token expires after 30 days
 2. **Check current user**: `GET /api/v1/auth/me` → `{"id": 1, "name": "...", "email": "...", "is_system": false}`
 3. **Logout**: `POST /api/v1/auth/logout` → `{"ok": true}`
-4. **No token / expired token**: API falls back to "Default User" (a system user). The app still works but data isn't user-scoped.
+4. **No token**: API falls back to "Default User" (a system user). The app still works but data isn't user-scoped. A token that is sent but unknown/expired gets 401.
 
-Token is currently stored in UserDefaults. For production, move to Keychain.
+The token is stored in the Keychain (`APIClient.token`; migrated once from the old UserDefaults key) and is cleared when the server URL changes or on logout (even if the logout request fails). An unknown/expired Bearer token gets **401** (it no longer falls back to Default User); `APIClient` then clears the token and surfaces "Your session expired". Active sessions slide their 30-day expiry on every request.
 
 ## Complete API Reference
 
@@ -166,7 +166,8 @@ All responses are JSON. Errors return `{"error": "message"}` with appropriate HT
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| POST | `/meals` | `{"meal_name": str, "image_path"?: str, "items": [MealItemInput]}` | `{"meal_id": int, "totals": NutritionTotals, "dashboard": DashboardSummary}` |
+| POST | `/meals` | `{"meal_name": str, "image_path"?: str, "created_at"?: ISO8601, "items": [MealItemInput]}` | `{"meal_id": int, "totals": NutritionTotals, "dashboard": DashboardSummary}` |
+| POST | `/meals/{id}/repeat` | (empty) | Same as POST `/meals` — logs a copy of the meal stamped now |
 | GET | `/meals` | query: `?limit=10` | `{"meals": [MealRecord]}` |
 | GET | `/meals/{id}` | — | Full meal detail with items |
 | PUT | `/meals/{id}` | `{"meal_name"?: str, "items"?: [...]}` | Updated meal |
@@ -183,7 +184,9 @@ All responses are JSON. Errors return `{"error": "message"}` with appropriate HT
   "confidence": 0.9
 }
 ```
-The backend resolves `canonical_name` against the nutrition DB and calculates calories/macros server-side. If `canonical_name` doesn't match any known food, the API returns 400.
+Optional `calories`, `protein_g`, `carbs_g`, `fat_g` (for the whole portion) may be added. When all four are sent and not all zero, the backend stores them as-is — this is how AI-lookup, barcode and custom-food items and user macro overrides are saved (`MealDraftItem.toMealItemInput()` always sends them when nutrition is available). Otherwise the backend resolves `canonical_name` against the nutrition DB and calculates nutrition server-side; an unknown name returns 400.
+
+`created_at` back-dates a meal (e.g. dinner logged after midnight); future times are rejected.
 
 ### Food Search
 

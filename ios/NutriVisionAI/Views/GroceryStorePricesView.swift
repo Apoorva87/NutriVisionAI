@@ -40,7 +40,8 @@ struct GroceryStorePricesView: View {
                         }
                         .font(.caption)
                         .foregroundStyle(Theme.accent)
-                        Button("Retry") { Task { await refresh() } }
+                        // firstLoad, not refresh: the list never loaded, so cart seeding hasn't happened yet.
+                        Button("Retry") { Task { await firstLoad() } }
                             .buttonStyle(.bordered)
                     }
                     .padding()
@@ -64,6 +65,9 @@ struct GroceryStorePricesView: View {
             }
         }
         .task { await firstLoad() }
+        // URLSession retains its delegate, so the stream must be closed explicitly;
+        // `.task` reconnects when the view reappears.
+        .onDisappear { sse.disconnect() }
         .refreshable { await refresh() }
         .sheet(item: $selectedItem) { item in
             GroceryCandidatesSheet(
@@ -109,9 +113,12 @@ struct GroceryStorePricesView: View {
                         Circle()
                             .fill(sse.isConnected ? Color.green : Theme.textMuted)
                             .frame(width: 7, height: 7)
-                        Text(sse.isConnected ? "Live updates on" : "Offline — pull to refresh")
+                        Text(sse.isConnected
+                             ? "Live updates on"
+                             : "Offline — \(sse.lastError ?? "pull to refresh")")
                             .font(.caption2)
                             .foregroundStyle(Theme.textMuted)
+                            .lineLimit(2)
                         Spacer()
                         Button {
                             Task { await reResolveAll(listId: list.id) }
@@ -152,7 +159,10 @@ struct GroceryStorePricesView: View {
 
     // MARK: - Actions
 
+    /// Idempotent: seeding only sends cart lines absent from the remote list, and
+    /// `connectSSE` replaces any existing stream.
     private func firstLoad() async {
+        if list == nil { isLoading = true }
         do {
             var current = try await IBuyGroceryClient.shared.getTodayList()
             let missingLines = Self.linesToSeed(itemsToSeed, absentFrom: current.items)
@@ -163,7 +173,12 @@ struct GroceryStorePricesView: View {
             list = current
             errorMessage = nil
             isLoading = false
-            connectSSE(listId: current.id)
+            // Don't open a stream for a view that already disappeared (onDisappear won't fire again).
+            if !Task.isCancelled {
+                connectSSE(listId: current.id)
+            }
+        } catch let error where error.isCancellationError {
+            isLoading = false
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
@@ -178,6 +193,8 @@ struct GroceryStorePricesView: View {
             if !sse.isConnected {
                 connectSSE(listId: current.id)
             }
+        } catch let error where error.isCancellationError {
+            // Pull-to-refresh or navigation cancelled the request — not an error.
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -187,6 +204,8 @@ struct GroceryStorePricesView: View {
         do {
             try await IBuyGroceryClient.shared.reResolveList(listId: listId)
             errorMessage = nil
+        } catch let error where error.isCancellationError {
+            // ignore
         } catch {
             errorMessage = error.localizedDescription
         }

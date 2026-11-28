@@ -46,8 +46,8 @@ final class IBuyGroceryClientTests: XCTestCase {
         var received: [IBGListItem] = []
         client.onItemResolved = { received.append($0) }
 
-        client.ingest(Data("event: item_resolved\\r\\ndata: {\\\"type\\\":\\\"item_resolved\\\",\\\"item\\\":{\\\"id\\\":7,\\\"raw_text\\\":\\\"milk\\\",\\\"state\\\":\\\"recommended\\\",\\\"position\\\":0,\\\"recommended\\\":null,\\\"selected_candidate_id\\\":null,\\\"search_progress\\\":null}}\\r\\n\\r\\n".utf8))
-        client.ingest(Data("event: item_resolved\\ndata: {\\\"type\\\":\\\"item_resolved\\\",\\\"item\\\":{\\\"id\\\":8,\\\"raw_text\\\":\\\"bread\\\",\\\"state\\\":\\\"recommended\\\",\\\"position\\\":1,\\\"recommended\\\":null,\\\"selected_candidate_id\\\":null,\\\"search_progress\\\":null}}\\n\\n".utf8))
+        client.ingest(Data("event: item_resolved\r\ndata: {\"type\":\"item_resolved\",\"item\":{\"id\":7,\"raw_text\":\"milk\",\"state\":\"recommended\",\"position\":0,\"recommended\":null,\"selected_candidate_id\":null,\"search_progress\":null}}\r\n\r\n".utf8))
+        client.ingest(Data("event: item_resolved\ndata: {\"type\":\"item_resolved\",\"item\":{\"id\":8,\"raw_text\":\"bread\",\"state\":\"recommended\",\"position\":1,\"recommended\":null,\"selected_candidate_id\":null,\"search_progress\":null}}\n\n".utf8))
 
         XCTAssertEqual(received.map(\.id), [7, 8])
         XCTAssertEqual(received.map(\.rawText), ["milk", "bread"])

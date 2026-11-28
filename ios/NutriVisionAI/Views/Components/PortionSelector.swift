@@ -17,6 +17,10 @@ struct PortionSelector: View {
     }
 
     @State private var gramsText: String = ""
+    @FocusState private var isGramsFieldFocused: Bool
+
+    /// Text the field shows for the current portion (also what programmatic updates write).
+    private var displayGramsText: String { "\(Int(displayGrams))" }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -63,6 +67,7 @@ struct PortionSelector: View {
 
                 TextField("g", text: $gramsText)
                     .keyboardType(.numberPad)
+                    .focused($isGramsFieldFocused)
                     .multilineTextAlignment(.trailing)
                     .font(.caption)
                     .foregroundStyle(Theme.textPrimary)
@@ -72,10 +77,18 @@ struct PortionSelector: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.cardBorder))
                     .onChange(of: gramsText) { _, newValue in
+                        // Only user typing sets an override. Programmatic writes (onAppear,
+                        // presets, slider) and re-typing the shown value leave it nil, which
+                        // keeps fractional grams and the S/M/L highlight intact.
+                        guard isGramsFieldFocused, newValue != displayGramsText else { return }
                         if let grams = Double(newValue), grams > 0 {
                             overrideGrams?.wrappedValue = grams
                         }
                     }
+                    .onChange(of: isGramsFieldFocused) { _, focused in
+                        if !focused { gramsText = displayGramsText }
+                    }
+                    .accessibilityLabel("Grams")
 
                 Text("g")
                     .font(.caption)
@@ -83,7 +96,7 @@ struct PortionSelector: View {
             }
         }
         .onAppear {
-            gramsText = "\(Int(displayGrams))"
+            gramsText = displayGramsText
         }
     }
 }

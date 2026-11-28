@@ -17,6 +17,11 @@ struct IBuyGrocerySettingsView: View {
 
     @State private var storeSheetProvider: IBGProvider?
 
+    /// Local ZIP text; committed after a short pause (or on submit) instead of per keystroke.
+    @State private var zipDraft: String = ""
+    /// Bumped per PATCH so only the newest reply is applied (replies can arrive out of order).
+    @State private var patchGeneration = 0
+
     private var isRemoteURL: Bool {
         guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespaces)),
               let host = url.host else { return false }
@@ -96,11 +101,18 @@ struct IBuyGrocerySettingsView: View {
                         Text("ZIP code")
                             .foregroundStyle(Theme.textPrimary)
                         Spacer()
-                        TextField("e.g. 95051", text: zipBinding(settings))
+                        TextField("e.g. 95051", text: $zipDraft)
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.numberPad)
                             .frame(maxWidth: 140)
                             .foregroundStyle(Theme.textPrimary)
+                            .onSubmit { Task { await commitZip() } }
+                            // Debounce: restarting on each keystroke cancels the pending commit.
+                            .task(id: zipDraft) {
+                                try? await Task.sleep(nanoseconds: 800_000_000)
+                                guard !Task.isCancelled else { return }
+                                await commitZip()
+                            }
                     }
 
                     Picker("Optimize", selection: modeBinding(settings)) {
@@ -237,25 +249,26 @@ struct IBuyGrocerySettingsView: View {
 
     // MARK: - Bindings that patch the settings on change
 
-    private func zipBinding(_ s: IBGSettings) -> Binding<String> {
-        Binding(
-            get: { s.zipCode ?? "" },
-            set: { newVal in
-                Task {
-                    await patchSettings(IBGSettingsPatch(
-                        optimizeMode: nil, preferredStore: nil,
-                        zipCode: newVal.trimmingCharacters(in: .whitespaces),
-                        ignoreSponsored: nil, perProviderLimit: nil, perItemLimit: nil
-                    ))
-                }
-            }
-        )
+    /// PATCHes the drafted ZIP if it differs from what the server last reported.
+    private func commitZip() async {
+        let zip = zipDraft.trimmingCharacters(in: .whitespaces)
+        guard let current = settings, zip != (current.zipCode ?? "") else { return }
+        settings?.zipCode = zip
+        await patchSettings(IBGSettingsPatch(
+            optimizeMode: nil, preferredStore: nil,
+            zipCode: zip,
+            ignoreSponsored: nil, perProviderLimit: nil, perItemLimit: nil
+        ))
     }
+
+    // Bindings read live `settings` and update it optimistically before the PATCH,
+    // so rapid taps build on the latest value rather than a stale snapshot.
 
     private func modeBinding(_ s: IBGSettings) -> Binding<IBGOptimizeMode> {
         Binding(
-            get: { s.optimizeMode },
+            get: { settings?.optimizeMode ?? s.optimizeMode },
             set: { newVal in
+                settings?.optimizeMode = newVal
                 Task {
                     await patchSettings(IBGSettingsPatch(
                         optimizeMode: newVal, preferredStore: nil, zipCode: nil,
@@ -268,8 +281,9 @@ struct IBuyGrocerySettingsView: View {
 
     private func sponsoredBinding(_ s: IBGSettings) -> Binding<Bool> {
         Binding(
-            get: { s.ignoreSponsored },
+            get: { settings?.ignoreSponsored ?? s.ignoreSponsored },
             set: { newVal in
+                settings?.ignoreSponsored = newVal
                 Task {
                     await patchSettings(IBGSettingsPatch(
                         optimizeMode: nil, preferredStore: nil, zipCode: nil,
@@ -282,8 +296,9 @@ struct IBuyGrocerySettingsView: View {
 
     private func limitBinding(_ s: IBGSettings) -> Binding<Int> {
         Binding(
-            get: { s.perProviderLimit },
+            get: { settings?.perProviderLimit ?? s.perProviderLimit },
             set: { newVal in
+                settings?.perProviderLimit = newVal
                 Task {
                     await patchSettings(IBGSettingsPatch(
                         optimizeMode: nil, preferredStore: nil, zipCode: nil,
@@ -324,9 +339,13 @@ struct IBuyGrocerySettingsView: View {
             async let settingsTask = IBuyGroceryClient.shared.getSettings()
             async let providersTask = IBuyGroceryClient.shared.listProviders()
             async let identityTask: IBGUserMe? = try? await IBuyGroceryClient.shared.authMe()
-            settings = try await settingsTask
+            let loaded = try await settingsTask
+            zipDraft = loaded.zipCode ?? ""  // set before `settings` so the debounce never sees a blank draft
+            settings = loaded
             providers = try await providersTask
             identity = await identityTask
+        } catch let error where error.isCancellationError {
+            // Pull-to-refresh or navigation cancelled the request — not an error.
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -334,10 +353,18 @@ struct IBuyGrocerySettingsView: View {
     }
 
     private func patchSettings(_ patch: IBGSettingsPatch) async {
+        patchGeneration += 1
+        let generation = patchGeneration
         do {
-            settings = try await IBuyGroceryClient.shared.patchSettings(patch)
+            let updated = try await IBuyGroceryClient.shared.patchSettings(patch)
+            guard generation == patchGeneration else { return }  // a newer PATCH is in flight
+            settings = updated
             // ZIP change may re-calc provider location_status
-            providers = try await IBuyGroceryClient.shared.listProviders()
+            let refreshed = try await IBuyGroceryClient.shared.listProviders()
+            guard generation == patchGeneration else { return }
+            providers = refreshed
+        } catch let error where error.isCancellationError {
+            // ignore
         } catch {
             errorMessage = error.localizedDescription
         }
