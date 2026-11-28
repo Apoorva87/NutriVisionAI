@@ -23,24 +23,20 @@ final class NutritionDB {
     // MARK: - Database Setup
 
     private func openDatabase() {
+        // The DB is only ever read, so open the bundled copy in place: an app
+        // update that ships a new nutrition.db takes effect immediately. Older
+        // builds copied it into Documents once and never refreshed it; remove
+        // that stale copy.
         let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let dbURL = documentsURL.appendingPathComponent("nutrition.db")
+        try? FileManager.default.removeItem(at: documentsURL.appendingPathComponent("nutrition.db"))
 
-        // Copy from bundle if not in Documents yet
-        if !FileManager.default.fileExists(atPath: dbURL.path) {
-            guard let bundledURL = Bundle.main.url(forResource: "nutrition", withExtension: "db", subdirectory: "Data") else {
-                // Try without subdirectory (XcodeGen may flatten)
-                guard let flatURL = Bundle.main.url(forResource: "nutrition", withExtension: "db") else {
-                    print("NutritionDB: bundled nutrition.db not found")
-                    return
-                }
-                try? FileManager.default.copyItem(at: flatURL, to: dbURL)
-                openAt(dbURL)
-                return
-            }
-            try? FileManager.default.copyItem(at: bundledURL, to: dbURL)
+        // XcodeGen may keep the Data/ folder or flatten it.
+        guard let bundledURL = Bundle.main.url(forResource: "nutrition", withExtension: "db", subdirectory: "Data")
+                ?? Bundle.main.url(forResource: "nutrition", withExtension: "db") else {
+            print("NutritionDB: bundled nutrition.db not found")
+            return
         }
-        openAt(dbURL)
+        openAt(bundledURL)
     }
 
     private func openAt(_ url: URL) {

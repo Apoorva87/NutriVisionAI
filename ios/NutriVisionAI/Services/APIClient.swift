@@ -1,5 +1,5 @@
 // APIClient — single HTTP client for all backend calls.
-// Uses Bearer token auth. Token is stored in Keychain via AuthManager.
+// Uses Bearer token auth. The session token is stored in the Keychain.
 
 import Foundation
 
@@ -17,14 +17,35 @@ final class APIClient {
     /// Set this from Settings or on first launch.
     var baseURL: String {
         get { UserDefaults.standard.string(forKey: "api_base_url") ?? "http://localhost:8000" }
-        set { UserDefaults.standard.set(newValue, forKey: "api_base_url") }
+        set {
+            // A session token is only meaningful to the server that issued it;
+            // never send it to a different host.
+            if newValue != baseURL { token = nil }
+            UserDefaults.standard.set(newValue, forKey: "api_base_url")
+        }
     }
 
-    /// Session token for Bearer auth, stored in UserDefaults.
-    /// In production, move this to Keychain.
+    private static let tokenKey = "session_token"
+
+    /// Session token for Bearer auth, stored in the Keychain.
     var token: String? {
-        get { UserDefaults.standard.string(forKey: "session_token") }
-        set { UserDefaults.standard.set(newValue, forKey: "session_token") }
+        get { KeychainHelper.read(key: Self.tokenKey) }
+        set {
+            if let newValue, !newValue.isEmpty {
+                try? KeychainHelper.save(key: Self.tokenKey, value: newValue)
+            } else {
+                try? KeychainHelper.delete(key: Self.tokenKey)
+            }
+        }
+    }
+
+    private init() {
+        // One-time migration: earlier builds kept the token in UserDefaults.
+        let defaults = UserDefaults.standard
+        if let legacy = defaults.string(forKey: Self.tokenKey) {
+            if KeychainHelper.read(key: Self.tokenKey) == nil { token = legacy }
+            defaults.removeObject(forKey: Self.tokenKey)
+        }
     }
 
     private var apiBase: String { "\(baseURL)/api/v1" }
@@ -39,8 +60,10 @@ final class APIClient {
     }
 
     func logout() async throws {
+        // Forget the token locally even if the server call fails; otherwise a
+        // timeout would leave the user signed in on this device.
+        defer { token = nil }
         let _: [String: Bool] = try await post("/auth/logout", body: EmptyBody())
-        token = nil
     }
 
     func me() async throws -> UserInfo {
@@ -63,8 +86,19 @@ final class APIClient {
         try await get("/meals/\(id)")
     }
 
+    /// Typed item list for a saved meal.
+    func mealItems(id: Int) async throws -> [MealItemRecord] {
+        let detail: MealDetailResponse = try await get("/meals/\(id)")
+        return detail.items
+    }
+
     func deleteMeal(id: Int) async throws {
         let _: [String: Bool] = try await delete("/meals/\(id)")
+    }
+
+    /// Log an earlier meal again, as a new meal stamped now.
+    func repeatMeal(id: Int) async throws -> CreateMealResponse {
+        try await post("/meals/\(id)/repeat", body: EmptyBody())
     }
 
     func recentMeals(limit: Int = 10) async throws -> [String: [MealRecord]] {
@@ -74,7 +108,11 @@ final class APIClient {
     // MARK: - Food Search
 
     func searchFoods(query: String, limit: Int = 15) async throws -> FoodSearchResponse {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        // .urlQueryAllowed leaves "&", "+" and "=" unescaped, so "mac & cheese"
+        // would be sent as q="mac ". Escape them explicitly.
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
         return try await get("/foods?q=\(encoded)&limit=\(limit)")
     }
 
@@ -94,6 +132,14 @@ final class APIClient {
 
     func customFoods(limit: Int = 50) async throws -> [String: [CustomFood]] {
         try await get("/custom-foods?limit=\(limit)")
+    }
+
+    func createCustomFood(_ food: CustomFoodInput) async throws {
+        let _: [String: Bool] = try await post("/custom-foods", body: food)
+    }
+
+    func deleteCustomFood(id: Int) async throws {
+        let _: [String: Bool] = try await delete("/custom-foods/\(id)")
     }
 
     // MARK: - Settings
@@ -250,6 +296,15 @@ final class APIClient {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200...299).contains(http.statusCode) else {
             let apiError = try? decoder.decode(APIError.self, from: data)
+            if http.statusCode == 401, token != nil {
+                // The server no longer recognises our session. Drop it so the
+                // next request runs signed-out instead of failing forever.
+                token = nil
+                throw NutriError.api(
+                    statusCode: 401,
+                    message: "Your session expired. Sign in again from Settings."
+                )
+            }
             throw NutriError.api(
                 statusCode: http.statusCode,
                 message: apiError?.error ?? "HTTP \(http.statusCode)"

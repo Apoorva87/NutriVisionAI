@@ -19,6 +19,9 @@ final class MealDraftStore: ObservableObject {
     @Published var items: [MealDraftItem] = []
     @Published var mealName: String = ""
     @Published var isSaving: Bool = false
+    /// When the meal was eaten. nil = "now" at save time, so a draft started hours
+    /// earlier doesn't get stamped with a stale time unless the user picked one.
+    @Published var eatenAt: Date?
 
     /// File URL of the captured image on disk. Avoids holding a full UIImage in memory
     /// for the entire draft lifecycle (a 12MP photo can be 30–50 MB uncompressed).
@@ -99,6 +102,7 @@ final class MealDraftStore: ObservableObject {
     func clear() {
         items = []
         mealName = ""
+        eatenAt = nil
         if let url = capturedImageURL {
             try? FileManager.default.removeItem(at: url)
         }
@@ -115,20 +119,24 @@ final class MealDraftStore: ObservableObject {
         isSaving = true
         defer { isSaving = false }
 
-        let name = mealName.isEmpty ? defaultMealName() : mealName
+        let name = mealName.isEmpty ? defaultMealName(at: resolvedEatenAt ?? Date()) : mealName
 
         if FoodAnalysisService.shared.isCloudMode {
             let analysisItems = included.map { $0.toAnalysisItem() }
             let mealId = await LocalMealStore.shared.saveMeal(
                 name: name,
                 image: capturedImageURL.flatMap { try? Data(contentsOf: $0) }.flatMap { UIImage(data: $0) },
-                items: analysisItems
+                items: analysisItems,
+                createdAt: resolvedEatenAt ?? Date()
             )
             guard mealId >= 0 else {
                 throw MealDraftError.saveFailed("Failed to save meal to local database")
             }
         } else {
             let request = makeBackendCreateMealRequest(named: name)
+            guard !request.items.isEmpty else {
+                throw MealDraftError.saveFailed("None of these items have nutrition data yet. Expand an item to enter its nutrition.")
+            }
             _ = try await APIClient.shared.createMeal(request)
         }
 
@@ -141,13 +149,23 @@ final class MealDraftStore: ObservableObject {
         CreateMealRequest(
             mealName: name,
             imagePath: backendImagePath,
-            items: includedItems.map { $0.toMealItemInput() }
+            // The server rejects foods it can't identify unless nutrition is
+            // supplied, so items without any nutrition are left out. They
+            // would contribute 0 kcal either way; the review sheet warns first.
+            items: includedItems.filter(\.nutritionAvailable).map { $0.toMealItemInput() },
+            // Omitted when the user didn't pick a time, so the server stamps its own "now".
+            createdAt: resolvedEatenAt.map { ISO8601DateFormatter().string(from: $0) }
         )
     }
 
-    private func defaultMealName() -> String {
+    /// The user-picked time, clamped so it's never in the future (the backend rejects that).
+    private var resolvedEatenAt: Date? {
+        eatenAt.map { min($0, Date()) }
+    }
+
+    private func defaultMealName(at date: Date) -> String {
         let formatter = DateFormatter()
         formatter.timeStyle = .short
-        return "Meal at \(formatter.string(from: Date()))"
+        return "Meal at \(formatter.string(from: date))"
     }
 }

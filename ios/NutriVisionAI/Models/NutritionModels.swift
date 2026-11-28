@@ -175,13 +175,24 @@ struct MealItemInput: Codable {
     let estimatedGrams: Double
     let uncertainty: String
     let confidence: Double
+    /// Nutrition for this portion as the user confirmed it. When all four are
+    /// present the backend stores them as-is instead of re-deriving them from
+    /// `canonicalName`, so AI / barcode / custom items and macro overrides save
+    /// exactly what the review sheet showed.
+    var calories: Double? = nil
+    var proteinG: Double? = nil
+    var carbsG: Double? = nil
+    var fatG: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case detectedName = "detected_name"
         case canonicalName = "canonical_name"
         case portionLabel = "portion_label"
         case estimatedGrams = "estimated_grams"
-        case uncertainty, confidence
+        case uncertainty, confidence, calories
+        case proteinG = "protein_g"
+        case carbsG = "carbs_g"
+        case fatG = "fat_g"
     }
 }
 
@@ -189,11 +200,64 @@ struct CreateMealRequest: Codable {
     let mealName: String
     let imagePath: String?
     let items: [MealItemInput]
+    /// When the meal was eaten (ISO 8601 with offset). Omitted = now.
+    var createdAt: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case mealName = "meal_name"
         case imagePath = "image_path"
         case items
+        case createdAt = "created_at"
+    }
+}
+
+/// One stored item of a saved meal (GET /meals/{id} `items`, or LocalMealStore).
+struct MealItemRecord: Codable, Hashable {
+    // Not Identifiable on purpose: a meal can hold two identical items, so
+    // iterate with `Array(items.enumerated())` keyed by offset.
+    let detectedName: String
+    let canonicalName: String
+    let estimatedGrams: Double
+    let calories: Double
+    let proteinG: Double
+    let carbsG: Double
+    let fatG: Double
+
+    enum CodingKeys: String, CodingKey {
+        case detectedName = "detected_name"
+        case canonicalName = "canonical_name"
+        case estimatedGrams = "estimated_grams"
+        case calories
+        case proteinG = "protein_g"
+        case carbsG = "carbs_g"
+        case fatG = "fat_g"
+    }
+}
+
+/// GET /meals/{id} — only the item list is decoded; the meal row itself is
+/// already known to the caller as a MealRecord.
+struct MealDetailResponse: Codable {
+    let items: [MealItemRecord]
+}
+
+/// POST /custom-foods body (mirrors CustomFoodInput in schemas.py).
+struct CustomFoodInput: Codable {
+    let foodName: String
+    let servingGrams: Double
+    let calories: Double
+    let proteinG: Double
+    let carbsG: Double
+    let fatG: Double
+    var sourceLabel: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case foodName = "food_name"
+        case servingGrams = "serving_grams"
+        case calories
+        case proteinG = "protein_g"
+        case carbsG = "carbs_g"
+        case fatG = "fat_g"
+        case sourceLabel = "source_label"
     }
 }
 
@@ -569,7 +633,7 @@ struct LLMChoice: Codable {
 // MARK: - Meal Suggestion
 
 struct MealSuggestion: Codable, Identifiable {
-    var id: String { "\(meal)-\(option)" }
+    var id: String { "\(meal)-\(option)-\(food)" }
     let meal: String
     let option: Int
     let food: String
@@ -585,6 +649,40 @@ struct MealSuggestion: Codable, Identifiable {
         case proteinG = "protein_g"
         case carbsG = "carbs_g"
         case fatG = "fat_g"
+    }
+
+    /// Tolerant decoding for LLM output: only a non-empty `food` is required. Other
+    /// fields default when missing, and accept numbers-as-strings / string arrays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        food = Self.text(c, .food)
+        guard !food.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .food, in: c, debugDescription: "Missing food name")
+        }
+        meal = Self.text(c, .meal)
+        option = Self.number(c, .option).flatMap { Int(exactly: $0.rounded()) } ?? 1
+        ingredients = Self.text(c, .ingredients)
+        reason = Self.text(c, .reason)
+        calories = Self.number(c, .calories) ?? 0
+        proteinG = Self.number(c, .proteinG) ?? 0
+        carbsG = Self.number(c, .carbsG) ?? 0
+        fatG = Self.number(c, .fatG) ?? 0
+    }
+
+    private static func text(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String {
+        if let s = try? c.decode(String.self, forKey: key) { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let list = try? c.decode([String].self, forKey: key) { return list.joined(separator: ", ") }
+        if let n = try? c.decode(Double.self, forKey: key) { return String(format: "%g", n) }
+        return ""
+    }
+
+    private static func number(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> Double? {
+        if let d = try? c.decode(Double.self, forKey: key) { return d }
+        if let s = try? c.decode(String.self, forKey: key),
+           let range = s.range(of: #"\d+(\.\d+)?"#, options: .regularExpression) {
+            return Double(s[range])
+        }
+        return nil
     }
 }
 
@@ -608,6 +706,29 @@ struct GroceryAISuggestion: Codable, Identifiable {
     let item: String
     let quantity: String
     let hints: String
+
+    enum CodingKeys: String, CodingKey {
+        case item, quantity, hints
+    }
+
+    /// Tolerant decoding for LLM output: only a non-empty `item` is required;
+    /// `quantity`/`hints` default to "" and accept numbers or string arrays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        item = Self.text(c, .item)
+        guard !item.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .item, in: c, debugDescription: "Missing item name")
+        }
+        quantity = Self.text(c, .quantity)
+        hints = Self.text(c, .hints)
+    }
+
+    private static func text(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String {
+        if let s = try? c.decode(String.self, forKey: key) { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let list = try? c.decode([String].self, forKey: key) { return list.joined(separator: ", ") }
+        if let n = try? c.decode(Double.self, forKey: key) { return String(format: "%g", n) }
+        return ""
+    }
 }
 
 struct GroceryCartItem: Identifiable {

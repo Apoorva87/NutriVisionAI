@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NetworkLogsView: View {
     @State private var logs: [NetworkLogEntry] = []
+    @State private var showClearConfirm = false
 
     var body: some View {
         List {
@@ -37,12 +38,18 @@ struct NetworkLogsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Clear") {
-                    NetworkLogger.shared.clearAll()
-                    logs = []
+                    showClearConfirm = true
                 }
                 .foregroundStyle(Theme.destructive)
                 .disabled(logs.isEmpty)
             }
+        }
+        .confirmationDialog("Clear all network logs?", isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button("Clear Logs", role: .destructive) {
+                NetworkLogger.shared.clearAll()
+                logs = []
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .onAppear { logs = NetworkLogger.shared.recentLogs() }
     }

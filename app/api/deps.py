@@ -10,7 +10,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.db import (
@@ -50,9 +50,15 @@ def _resolve_from_token(token: str) -> Optional[Dict[str, Any]]:
     user = fetch_user_by_id(int(session["user_id"]))
     if not user:
         return None
-    touch_session(token)
+    # Sliding expiry: an active client stays signed in instead of being
+    # dropped exactly SESSION_DAYS after login.
+    touch_session(token, _new_expiry())
     touch_user(int(user["id"]))
     return dict(user)
+
+
+def _new_expiry() -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
 
 
 def get_current_user(
@@ -65,12 +71,17 @@ def get_current_user(
       1. Authorization: Bearer <session_token>
       2. Cookie: nutrisight_session=<session_token>
       3. Default system user
+
+    A Bearer token that no longer resolves is rejected with 401 rather than
+    silently downgraded: otherwise a signed-in client whose session lapsed
+    keeps working but saves meals under the shared default user.
     """
     # 1. Try Bearer token
     if credentials and credentials.credentials:
         user = _resolve_from_token(credentials.credentials)
         if user:
             return user
+        raise HTTPException(status_code=401, detail="Your session has expired. Sign in again.")
 
     # 2. Try cookie
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -86,6 +97,6 @@ def get_current_user(
 def create_session_token(user_id: int) -> tuple[str, str]:
     """Create a new session and return (token, expires_at)."""
     token = secrets.token_urlsafe(32)
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+    expires_at = _new_expiry()
     create_user_session(user_id, token, expires_at)
     return token, expires_at

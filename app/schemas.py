@@ -51,6 +51,23 @@ class MealItemInput(BaseModel):
     estimated_grams: float = Field(gt=0)
     uncertainty: str
     confidence: float = Field(ge=0, le=1)
+    # Optional client-confirmed nutrition for this portion. When all four are
+    # sent, they are stored as-is (AI / barcode / custom items, user overrides).
+    calories: Optional[float] = Field(default=None, ge=0)
+    protein_g: Optional[float] = Field(default=None, ge=0)
+    carbs_g: Optional[float] = Field(default=None, ge=0)
+    fat_g: Optional[float] = Field(default=None, ge=0)
+
+    def client_nutrition(self) -> Optional[Dict[str, float]]:
+        values = (self.calories, self.protein_g, self.carbs_g, self.fat_g)
+        if any(v is None for v in values):
+            return None
+        return {
+            "calories": round(float(self.calories), 1),
+            "protein_g": round(float(self.protein_g), 1),
+            "carbs_g": round(float(self.carbs_g), 1),
+            "fat_g": round(float(self.fat_g), 1),
+        }
 
 
 class SettingsPayload(BaseModel):

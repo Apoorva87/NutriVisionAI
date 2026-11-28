@@ -24,8 +24,9 @@ struct ScanFlowView: View {
                     AnalyzingProgressView(image: capturedImage)
                 } else if let error = errorMessage {
                     ErrorStateView(
+                        title: capturedImage != nil ? "Analysis Failed" : "Barcode Lookup Failed",
                         message: error,
-                        onRetry: reset,
+                        onRetry: retry,
                         onCancel: reset
                     )
                 } else {
@@ -109,22 +110,25 @@ struct ScanFlowView: View {
 
             // Side-by-side: Take Photo + Scan Barcode
             HStack(spacing: 12) {
-                Button { showCamera = true } label: {
-                    VStack(spacing: 10) {
-                        Image(systemName: "camera.fill")
-                            .font(.title2)
-                        Text("Take Photo")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
+                // UIImagePickerController crashes if the camera source is missing (e.g. Simulator).
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button { showCamera = true } label: {
+                        VStack(spacing: 10) {
+                            Image(systemName: "camera.fill")
+                                .font(.title2)
+                            Text("Take Photo")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 90)
+                        .background(Theme.accentGradient)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 90)
-                    .background(Theme.accentGradient)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
 
-                if BarcodeScannerView.isAvailable {
+                if BarcodeScannerView.isSupported {
                     Button { showBarcodeScanner = true } label: {
                         VStack(spacing: 10) {
                             Image(systemName: "barcode.viewfinder")
@@ -199,7 +203,7 @@ struct ScanFlowView: View {
     // MARK: - Analysis
 
     private func performAnalysis() async {
-        guard let image = capturedImage else { return }
+        guard let image = capturedImage, !isAnalyzing else { return }
 
         isAnalyzing = true
         errorMessage = nil
@@ -269,6 +273,16 @@ struct ScanFlowView: View {
         }
     }
 
+    /// "Try Again": re-run analysis on the kept photo, or reopen the scanner after a barcode failure.
+    private func retry() {
+        if capturedImage != nil {
+            Task { await performAnalysis() }
+        } else {
+            errorMessage = nil
+            showBarcodeScanner = true
+        }
+    }
+
     private func reset() {
         capturedImage = nil
         selectedPhoto = nil
@@ -321,13 +335,14 @@ struct AnalyzingProgressView: View {
 // MARK: - Error State View
 
 struct ErrorStateView: View {
+    var title: String = "Analysis Failed"
     let message: String
     let onRetry: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         ContentUnavailableView {
-            Label("Analysis Failed", systemImage: "exclamationmark.triangle")
+            Label(title, systemImage: "exclamationmark.triangle")
         } description: {
             Text(message)
         } actions: {

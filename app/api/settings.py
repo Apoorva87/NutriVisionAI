@@ -13,9 +13,19 @@ from app.api.deps import get_current_user
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
+_SECRET_KEYS = ("openai_api_key", "google_api_key")
+
+
 def _flatten_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
-    """Flatten macro_goals into top-level fields for the iOS client."""
+    """Flatten macro_goals into top-level fields for the iOS client.
+
+    API keys are write-only: responses say whether one is configured but never
+    echo it back (GET /settings is reachable without signing in).
+    """
     flat = dict(settings)
+    for key in _SECRET_KEYS:
+        flat["{0}_configured".format(key)] = bool(flat.get(key))
+        flat[key] = ""
     macros = flat.pop("macro_goals", {})
     if isinstance(macros, dict):
         flat.setdefault("protein_g", macros.get("protein_g", 0))
@@ -60,8 +70,11 @@ async def save_settings(
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
-    update_settings({
-        "current_user_name": payload.current_user_name,
+    # Only persist what the client actually sent. Neither the web form nor
+    # iOS sends API keys, and model defaults would otherwise overwrite stored
+    # values on every save; a blank key never replaces a stored one.
+    sent = payload.model_fields_set
+    updates: Dict[str, Any] = {
         "calorie_goal": payload.calorie_goal,
         "macro_goals": {
             "protein_g": payload.protein_g,
@@ -70,14 +83,22 @@ async def save_settings(
         },
         "model_provider": payload.model_provider,
         "portion_estimation_style": payload.portion_estimation_style,
-        "lmstudio_base_url": payload.lmstudio_base_url,
-        "lmstudio_vision_model": payload.lmstudio_vision_model,
-        "lmstudio_portion_model": payload.lmstudio_portion_model,
-        "openai_api_key": payload.openai_api_key,
-        "openai_model": payload.openai_model,
-        "google_api_key": payload.google_api_key,
-        "google_model": payload.google_model,
-    })
+    }
+    for field in (
+        "current_user_name",
+        "lmstudio_base_url",
+        "lmstudio_vision_model",
+        "lmstudio_portion_model",
+        "openai_model",
+        "google_model",
+    ):
+        if field in sent:
+            updates[field] = getattr(payload, field)
+    for field in _SECRET_KEYS:
+        value = getattr(payload, field).strip()
+        if field in sent and value:
+            updates[field] = value
+    update_settings(updates)
     settings = fetch_settings()
     dashboard = _build_dashboard(
         fetch_daily_summary(date.today().isoformat(), current_user["name"], user_id=current_user["id"]),

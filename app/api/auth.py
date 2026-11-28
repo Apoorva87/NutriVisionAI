@@ -57,10 +57,7 @@ async def login(request: Request) -> JSONResponse:
 
 
 @router.post("/logout")
-async def logout(
-    request: Request,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-) -> JSONResponse:
+async def logout(request: Request) -> JSONResponse:
     """Destroy session. Works with both Bearer token and cookie."""
     # Try Bearer header first
     auth_header = request.headers.get("authorization", "")

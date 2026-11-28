@@ -28,15 +28,21 @@ struct UnifiedLogView: View {
                 // Mode selector: pill bar
                 EntryPointBar(selection: $activeMode)
 
-                // Content
-                switch activeMode {
-                case .scan:
+                // Content — all three flows stay alive so in-flight work (e.g. a
+                // photo analysis) survives switching modes instead of being orphaned.
+                ZStack {
                     ScanFlowView()
-                case .search:
-                    SearchFlowView()
-                case .askAI:
+                        .logFlowVisible(activeMode == .scan)
+                    SearchFlowView(isActive: activeMode == .search)
+                        .logFlowVisible(activeMode == .search)
                     AILookupFlowView()
+                        .logFlowVisible(activeMode == .askAI)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onChange(of: activeMode) { _, _ in
+                // Hidden flows keep their text fields; don't leave one focused behind the scenes.
+                dismissActiveKeyboard()
             }
             .background(Theme.background)
             .navigationTitle("Log Meal")
@@ -55,6 +61,15 @@ struct UnifiedLogView: View {
             }
         }
         .environmentObject(draftStore)
+    }
+}
+
+private extension View {
+    /// Shows or hides a log flow without destroying its state.
+    func logFlowVisible(_ isVisible: Bool) -> some View {
+        opacity(isVisible ? 1 : 0)
+            .allowsHitTesting(isVisible)
+            .accessibilityHidden(!isVisible)
     }
 }
 

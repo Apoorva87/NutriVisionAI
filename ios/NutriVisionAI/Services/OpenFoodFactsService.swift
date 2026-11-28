@@ -21,7 +21,8 @@ struct OpenFoodFactsProduct {
 final class OpenFoodFactsService {
     static let shared = OpenFoodFactsService()
 
-    private let baseURL = "https://world.openfoodfacts.net/api/v2/product"
+    // Production host (world.openfoodfacts.net is the staging server).
+    private let baseURL = "https://world.openfoodfacts.org/api/v2/product"
     private let session: URLSession
 
     private init() {

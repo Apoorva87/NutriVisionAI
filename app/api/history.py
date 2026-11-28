@@ -26,6 +26,8 @@ async def get_history(
 
     return JSONResponse({
         "trends": list(reversed(trends)),
-        "grouped_meals": grouped_meals,
+        # iOS decodes this as [String: [MealRecord]]; the list-of-groups
+        # shape from the DB helper is what the HTML history page renders.
+        "grouped_meals": {group["day"]: group["meals"] for group in grouped_meals},
         "top_foods": top_foods,
     })

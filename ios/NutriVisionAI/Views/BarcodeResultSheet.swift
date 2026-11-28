@@ -10,6 +10,8 @@ struct BarcodeResultSheet: View {
     @State private var servingGrams: Double = 100.0
     @State private var gramsText: String = "100"
     @State private var showSavedConfirmation = false
+    @State private var isSavingCustomFood = false
+    @State private var saveError: String?
 
     private var scale: Double { servingGrams / 100.0 }
     private var calories: Double { product.caloriesPer100g * scale }
@@ -149,6 +151,7 @@ struct BarcodeResultSheet: View {
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.textPrimary)
                                     .frame(width: 50)
+                                    .accessibilityLabel("Serving grams")
                                     .onChange(of: gramsText) { _, newValue in
                                         if let g = Double(newValue), g > 0 {
                                             servingGrams = g
@@ -189,11 +192,14 @@ struct BarcodeResultSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.cardBorder))
                         }
+                        .disabled(hasIncompleteData || isSavingCustomFood)
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 32)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneButton()
             .background(Theme.background)
             .navigationTitle("Scanned Product")
             .navigationBarTitleDisplayMode(.inline)
@@ -202,6 +208,14 @@ struct BarcodeResultSheet: View {
                     Button("Cancel") { dismiss() }
                         .foregroundStyle(Theme.accent)
                 }
+            }
+            .alert("Couldn't Save Custom Food", isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(saveError ?? "")
             }
             .overlay {
                 if showSavedConfirmation {
@@ -231,16 +245,38 @@ struct BarcodeResultSheet: View {
     }
 
     private func saveAsCustomFood() {
+        isSavingCustomFood = true
         Task {
-            await LocalMealStore.shared.saveCustomFood(
-                name: product.productName,
-                servingGrams: servingGrams,
-                calories: calories,
-                proteinG: protein,
-                carbsG: carbs,
-                fatG: fat,
-                barcode: product.barcode
-            )
+            defer { isSavingCustomFood = false }
+            if FoodAnalysisService.shared.isCloudMode {
+                let id = await LocalMealStore.shared.saveCustomFood(
+                    name: product.productName,
+                    servingGrams: servingGrams,
+                    calories: calories,
+                    proteinG: protein,
+                    carbsG: carbs,
+                    fatG: fat,
+                    barcode: product.barcode
+                )
+                guard id >= 0 else {
+                    saveError = "Failed to save to the local database."
+                    return
+                }
+            } else {
+                do {
+                    try await APIClient.shared.createCustomFood(CustomFoodInput(
+                        foodName: product.productName,
+                        servingGrams: servingGrams,
+                        calories: calories,
+                        proteinG: protein,
+                        carbsG: carbs,
+                        fatG: fat
+                    ))
+                } catch {
+                    saveError = error.localizedDescription
+                    return
+                }
+            }
             withAnimation { showSavedConfirmation = true }
         }
     }

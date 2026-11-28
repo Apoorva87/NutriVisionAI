@@ -6,7 +6,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.db import fetch_settings, upsert_nutrition_item
+from app.db import fetch_nutrition_item, fetch_settings, upsert_nutrition_item
 from app.api.deps import get_current_user
 
 router = APIRouter(prefix="/llm", tags=["llm"])
@@ -184,13 +184,23 @@ async def ai_food_save_to_db(
     if not food_name or not _FOOD_QUERY_RE.match(food_name):
         return JSONResponse({"error": "Invalid food name."}, status_code=400)
 
+    try:
+        numbers = {k: float(body[k]) for k in required if k != "food_name"}
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "Nutrition values must be numbers."}, status_code=400)
+    if numbers["serving_grams"] <= 0 or any(v < 0 for v in numbers.values()):
+        return JSONResponse({"error": "Nutrition values must be positive."}, status_code=400)
+    if fetch_nutrition_item(food_name):
+        # The shared catalogue is used by every user; an AI estimate must not
+        # silently replace a curated row (e.g. "rice").
+        return JSONResponse(
+            {"error": "'{0}' is already in the food database.".format(food_name), "canonical_name": food_name},
+            status_code=409,
+        )
+
     payload = {
         "canonical_name": food_name,
-        "serving_grams": float(body["serving_grams"]),
-        "calories": float(body["calories"]),
-        "protein_g": float(body["protein_g"]),
-        "carbs_g": float(body["carbs_g"]),
-        "fat_g": float(body["fat_g"]),
+        **numbers,
         "primary_source_key": str(body.get("source", "ai_lookup")),
         "source_label": food_name.title(),
         "source_reference": "AI food lookup",

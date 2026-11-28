@@ -211,7 +211,11 @@ extension MealDraftItem {
             portionLabel: portionLabel,
             estimatedGrams: grams,
             uncertainty: "low",
-            confidence: confidence
+            confidence: min(max(confidence, 0), 1),
+            calories: nutritionAvailable ? totalCalories : nil,
+            proteinG: nutritionAvailable ? totalProtein : nil,
+            carbsG: nutritionAvailable ? totalCarbs : nil,
+            fatG: nutritionAvailable ? totalFat : nil
         )
     }
 }

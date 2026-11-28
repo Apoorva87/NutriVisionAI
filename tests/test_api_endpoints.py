@@ -24,13 +24,6 @@ class ApiEndpointTests(unittest.TestCase):
         db.DB_PATH = self.db_path
         config.DB_PATH = self.db_path
         config.UPLOAD_DIR = self.upload_dir
-        # Also patch UPLOAD_DIR in API modules that import it at module level
-        import app.api.analysis as api_analysis
-        import app.api.admin as api_admin
-        self.original_analysis_upload_dir = api_analysis.UPLOAD_DIR
-        self.original_admin_upload_dir = api_admin.UPLOAD_DIR
-        api_analysis.UPLOAD_DIR = self.upload_dir
-        api_admin.UPLOAD_DIR = self.upload_dir
         db.init_db(self.seed_path)
 
         from app.main import app as fastapi_app
@@ -40,10 +33,6 @@ class ApiEndpointTests(unittest.TestCase):
         db.DB_PATH = self.original_db_path
         config.DB_PATH = self.original_config_db_path
         config.UPLOAD_DIR = self.original_upload_dir
-        import app.api.analysis as api_analysis
-        import app.api.admin as api_admin
-        api_analysis.UPLOAD_DIR = self.original_analysis_upload_dir
-        api_admin.UPLOAD_DIR = self.original_admin_upload_dir
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_analyze_endpoint_returns_structured_payload(self) -> None:

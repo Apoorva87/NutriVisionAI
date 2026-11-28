@@ -7,6 +7,7 @@ struct DashboardView: View {
     @State private var errorMessage: String?
     @State private var selectedMeal: MealRecord?
     @State private var lastLoadedDate: String?
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -56,6 +57,7 @@ struct DashboardView: View {
                         RecentMealsSection(
                             meals: data.recentMeals,
                             onDelete: deleteMeal,
+                            onLogAgain: logAgain,
                             onSelect: { meal in selectedMeal = meal }
                         )
                     }
@@ -83,15 +85,23 @@ struct DashboardView: View {
                 }
             }
             .sheet(item: $selectedMeal) { meal in
-                MealDetailSheet(meal: meal, onDelete: {
-                    Task { await loadDashboard() }
+                MealDetailSheet(meal: meal, onMealsChanged: {
+                    Task { await loadDashboard(showSpinner: false) }
                 })
+            }
+            .alert("Something Went Wrong", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
             }
         }
     }
 
-    private func loadDashboard() async {
-        isLoading = true
+    private func loadDashboard(showSpinner: Bool = true) async {
+        if showSpinner { isLoading = true }
         errorMessage = nil
 
         if FoodAnalysisService.shared.isCloudMode {
@@ -118,22 +128,66 @@ struct DashboardView: View {
     }
 
     private func deleteMeal(_ meal: MealRecord) {
-        if FoodAnalysisService.shared.isCloudMode {
-            Task {
-                await LocalMealStore.shared.deleteMeal(id: meal.id)
-                await loadDashboard()
-            }
-        } else {
-            Task {
-                do {
-                    try await APIClient.shared.deleteMeal(id: meal.id)
-                    await loadDashboard()
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
+        Task {
+            do {
+                try await MealActions.delete(meal)
+                await loadDashboard(showSpinner: false)
+            } catch {
+                // Alert instead of the full-screen error so the row stays visible.
+                actionError = error.localizedDescription
             }
         }
     }
+
+    private func logAgain(_ meal: MealRecord) {
+        Task {
+            do {
+                try await MealActions.logAgain(meal)
+                await loadDashboard(showSpinner: false)
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Meal Actions
+
+/// Meal actions shared by the dashboard and history, routed by mode:
+/// cloud mode → LocalMealStore, server mode → APIClient.
+@MainActor
+enum MealActions {
+    static func items(for meal: MealRecord) async throws -> [MealItemRecord] {
+        if FoodAnalysisService.shared.isCloudMode {
+            return await LocalMealStore.shared.mealItems(mealId: meal.id)
+        }
+        return try await APIClient.shared.mealItems(id: meal.id)
+    }
+
+    /// Log `meal` again as a new meal stamped now. Plays a success haptic.
+    static func logAgain(_ meal: MealRecord) async throws {
+        if FoodAnalysisService.shared.isCloudMode {
+            guard await LocalMealStore.shared.repeatMeal(id: meal.id) > 0 else {
+                throw MealActionError(message: "Couldn't log \"\(meal.mealName)\" again.")
+            }
+        } else {
+            _ = try await APIClient.shared.repeatMeal(id: meal.id)
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    static func delete(_ meal: MealRecord) async throws {
+        if FoodAnalysisService.shared.isCloudMode {
+            await LocalMealStore.shared.deleteMeal(id: meal.id)
+        } else {
+            try await APIClient.shared.deleteMeal(id: meal.id)
+        }
+    }
+}
+
+private struct MealActionError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 // MARK: - Compact Dashboard Card
@@ -244,7 +298,16 @@ struct CompactMacroBar: View {
 struct RecentMealsSection: View {
     let meals: [MealRecord]
     let onDelete: (MealRecord) -> Void
+    let onLogAgain: (MealRecord) -> Void
     let onSelect: (MealRecord) -> Void
+
+    @State private var mealPendingDelete: MealRecord?
+
+    /// Server-mode recent meals can span several days; count only today's.
+    private var todayCount: Int {
+        let today = AppTimeZone.todayString()
+        return meals.filter { AppTimeZone.localDateString(from: $0.createdAt) == today }.count
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -254,7 +317,7 @@ struct RecentMealsSection: View {
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
                 if !meals.isEmpty {
-                    Text("\(meals.count) today")
+                    Text("\(todayCount) today")
                         .font(.caption)
                         .foregroundStyle(Theme.textMuted)
                 }
@@ -272,11 +335,35 @@ struct RecentMealsSection: View {
                     MealRowCard(meal: meal)
                         .contentShape(Rectangle())
                         .onTapGesture { onSelect(meal) }
+                        .contextMenu {
+                            Button {
+                                onLogAgain(meal)
+                            } label: {
+                                Label("Log Again", systemImage: "arrow.clockwise")
+                            }
+                            Button(role: .destructive) {
+                                mealPendingDelete = meal
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
                 }
             }
         }
         .padding()
         .themedCard()
+        .confirmationDialog(
+            "Delete Meal",
+            isPresented: Binding(
+                get: { mealPendingDelete != nil },
+                set: { if !$0 { mealPendingDelete = nil } }
+            ),
+            presenting: mealPendingDelete
+        ) { meal in
+            Button("Delete", role: .destructive) { onDelete(meal) }
+        } message: { meal in
+            Text("Are you sure you want to delete \"\(meal.mealName)\"?")
+        }
     }
 }
 
@@ -294,15 +381,7 @@ struct MealRowCard: View {
     }
 
     private var formattedTime: String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: meal.createdAt) {
-            let timeFormatter = DateFormatter()
-            timeFormatter.timeStyle = .short
-            timeFormatter.timeZone = AppTimeZone.current
-            return timeFormatter.string(from: date)
-        }
-        return meal.createdAt
+        AppTimeZone.timeString(from: meal.createdAt) ?? ""
     }
 
     var body: some View {
@@ -382,9 +461,16 @@ struct MealRowCard: View {
 
 struct MealDetailSheet: View {
     let meal: MealRecord
-    let onDelete: () -> Void
+    /// Called after the meal was deleted or logged again, before dismissing.
+    let onMealsChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirmation = false
+    @State private var items: [MealItemRecord] = []
+    @State private var isLoadingItems = true
+    @State private var itemsError: String?
+    @State private var isRepeating = false
+    @State private var isDeleting = false
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -437,6 +523,17 @@ struct MealDetailSheet: View {
                     .padding()
                     .themedCard()
 
+                    // Items
+                    MealItemsCard(items: items, isLoading: isLoadingItems, error: itemsError)
+
+                    GradientButton(
+                        title: "Log Again",
+                        icon: "arrow.clockwise",
+                        isLoading: isRepeating,
+                        isDisabled: isDeleting,
+                        action: logAgain
+                    )
+
                     // Delete Button
                     Button(role: .destructive) {
                         showDeleteConfirmation = true
@@ -445,6 +542,7 @@ struct MealDetailSheet: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(isRepeating || isDeleting)
                 }
                 .padding()
             }
@@ -457,25 +555,111 @@ struct MealDetailSheet: View {
                 }
             }
             .confirmationDialog("Delete Meal", isPresented: $showDeleteConfirmation) {
-                Button("Delete", role: .destructive) {
-                    if FoodAnalysisService.shared.isCloudMode {
-                        Task {
-                            await LocalMealStore.shared.deleteMeal(id: meal.id)
-                            onDelete()
-                            dismiss()
-                        }
-                    } else {
-                        Task {
-                            try? await APIClient.shared.deleteMeal(id: meal.id)
-                            onDelete()
-                            dismiss()
-                        }
-                    }
-                }
+                Button("Delete", role: .destructive, action: deleteMeal)
             } message: {
                 Text("Are you sure you want to delete this meal?")
             }
+            .alert("Something Went Wrong", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
+            }
+            .task { await loadItems() }
         }
+    }
+
+    private func loadItems() async {
+        isLoadingItems = true
+        itemsError = nil
+        do {
+            items = try await MealActions.items(for: meal)
+        } catch {
+            itemsError = error.localizedDescription
+        }
+        isLoadingItems = false
+    }
+
+    private func logAgain() {
+        isRepeating = true
+        Task {
+            do {
+                try await MealActions.logAgain(meal)
+                onMealsChanged()
+                dismiss()
+            } catch {
+                actionError = error.localizedDescription
+            }
+            isRepeating = false
+        }
+    }
+
+    private func deleteMeal() {
+        isDeleting = true
+        Task {
+            do {
+                try await MealActions.delete(meal)
+                onMealsChanged()
+                dismiss()
+            } catch {
+                // Keep the sheet (and the meal) and say why.
+                actionError = error.localizedDescription
+            }
+            isDeleting = false
+        }
+    }
+}
+
+/// Item list (name, grams, kcal) shown in the meal detail sheet.
+struct MealItemsCard: View {
+    let items: [MealItemRecord]
+    let isLoading: Bool
+    let error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Items")
+                .font(.headline)
+                .foregroundStyle(Theme.textPrimary)
+
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            } else if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(Theme.destructive)
+            } else if items.isEmpty {
+                Text("No items recorded")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    HStack(spacing: 8) {
+                        Text(item.detectedName.isEmpty ? item.canonicalName : item.detectedName)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(2)
+                        Spacer()
+                        Text("\(Int(item.estimatedGrams.rounded())) g")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textMuted)
+                        Text("\(Int(item.calories.rounded())) kcal")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.calorieValue)
+                    }
+                    if index < items.count - 1 {
+                        Divider().overlay(Color.white.opacity(0.04))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .themedCard()
     }
 }
 

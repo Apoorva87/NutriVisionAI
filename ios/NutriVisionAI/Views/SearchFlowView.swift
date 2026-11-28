@@ -2,6 +2,9 @@ import SwiftUI
 
 struct SearchFlowView: View {
     @EnvironmentObject private var draftStore: MealDraftStore
+    /// UnifiedLogView keeps this view alive while hidden; refresh custom foods when it reappears
+    /// (e.g. after "Save as Custom Food" in the Scan flow).
+    var isActive: Bool = true
 
     @State private var searchQuery = ""
     @State private var searchResults: [FoodItem] = []
@@ -10,6 +13,7 @@ struct SearchFlowView: View {
     @State private var isLoadingCustomFoods = false
     @State private var selectedTab = 0 // 0 = Search, 1 = Custom Foods
     @State private var toastMessage: String?
+    @State private var toastIsError = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +38,7 @@ struct SearchFlowView: View {
                     customFoods: customFoods,
                     isLoading: isLoadingCustomFoods,
                     onSelect: addCustomFoodToMeal,
+                    onDelete: deleteCustomFood,
                     onRefresh: loadCustomFoods
                 )
             }
@@ -41,6 +46,9 @@ struct SearchFlowView: View {
         .background(Theme.background)
         .task {
             await loadCustomFoods()
+        }
+        .onChange(of: isActive) { _, active in
+            if active { Task { await loadCustomFoods() } }
         }
         .task(id: searchQuery) {
             let query = searchQuery.trimmingCharacters(in: .whitespaces)
@@ -91,6 +99,22 @@ struct SearchFlowView: View {
         showToast("\(food.foodName.capitalized) added!")
     }
 
+    private func deleteCustomFood(_ food: CustomFood) {
+        Task {
+            if FoodAnalysisService.shared.isCloudMode {
+                await LocalMealStore.shared.deleteCustomFood(id: food.id)
+            } else {
+                do {
+                    try await APIClient.shared.deleteCustomFood(id: food.id)
+                } catch {
+                    showToast("Couldn't delete: \(error.localizedDescription)", isError: true)
+                    return
+                }
+            }
+            withAnimation { customFoods.removeAll { $0.id == food.id } }
+        }
+    }
+
     private func performSearch() {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
@@ -138,8 +162,8 @@ struct SearchFlowView: View {
 
     private func toastView(_ message: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(Theme.successStart)
+            Image(systemName: toastIsError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(toastIsError ? Theme.destructive : Theme.successStart)
             Text(message)
                 .font(.subheadline)
                 .fontWeight(.medium)
@@ -153,7 +177,8 @@ struct SearchFlowView: View {
         .padding(.top, 8)
     }
 
-    private func showToast(_ message: String) {
+    private func showToast(_ message: String, isError: Bool = false) {
+        toastIsError = isError
         withAnimation(.spring(duration: 0.3)) {
             toastMessage = message
         }
@@ -195,6 +220,7 @@ struct FoodSearchSection: View {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(Theme.textMuted)
                         }
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(10)
@@ -242,10 +268,13 @@ struct FoodSearchSection: View {
                     FoodSearchResultRow(food: food)
                         .contentShape(Rectangle())
                         .onTapGesture { onSelect(food) }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("Adds to meal")
                         .listRowBackground(Theme.cardSurface)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
     }
@@ -304,6 +333,7 @@ struct CustomFoodsSection: View {
     let customFoods: [CustomFood]
     let isLoading: Bool
     let onSelect: (CustomFood) -> Void
+    let onDelete: (CustomFood) -> Void
     let onRefresh: () async -> Void
 
     var body: some View {
@@ -322,7 +352,19 @@ struct CustomFoodsSection: View {
                 CustomFoodRow(food: food)
                     .contentShape(Rectangle())
                     .onTapGesture { onSelect(food) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Adds to meal")
                     .listRowBackground(Theme.cardSurface)
+                    .swipeActions(edge: .trailing) {
+                        // Not role: .destructive — that hides the row before the async delete
+                        // succeeds; the row is removed from the data on success instead.
+                        Button {
+                            onDelete(food)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        .tint(Theme.destructive)
+                    }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

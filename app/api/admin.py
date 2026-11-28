@@ -1,15 +1,11 @@
 """Admin API — nutrition database management, user listing, label import."""
 
-import shutil
 import sqlite3
-import uuid
-from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from app.config import UPLOAD_DIR
 from app.db import (
     delete_nutrition_item,
     fetch_database_overview,
@@ -23,6 +19,7 @@ from app.db import (
 )
 from app.services import RemoteProviderUnavailable, extract_nutrition_label_from_image
 from app.api.deps import get_current_user
+from app.api.uploads import save_image_upload
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -119,11 +116,8 @@ async def label_import(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ) -> JSONResponse:
     """Import nutrition from a label photo. Accepts multipart form with image."""
-    suffix = Path(image.filename or "label.jpg").suffix or ".jpg"
-    filename = "{0}{1}".format(uuid.uuid4().hex, suffix)
-    destination = UPLOAD_DIR / filename
-    with destination.open("wb") as buffer:
-        shutil.copyfileobj(image.file, buffer)
+    destination = save_image_upload(image, "label.jpg")
+    filename = destination.name
 
     try:
         extracted = extract_nutrition_label_from_image(destination, custom_name)

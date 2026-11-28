@@ -53,7 +53,8 @@ final class OpenAIAnalysisProvider: FoodAnalysisProvider {
             "response_format": ["type": "json_object"]
         ]
 
-        let url = URL(string: "https://api.openai.com/v1/chat/completions")!
+        // Same base URL as text chat, so OpenAI-compatible overrides apply to scans too.
+        let url = try FoodAnalysisService.openAIChatCompletionsURL()
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -32,6 +32,7 @@ final class IBuyGrocerySSEClient: NSObject, ObservableObject, URLSessionDataDele
 
     func connect(listId: Int) {
         disconnect()
+        lastError = nil
         guard let url = IBuyGroceryClient.shared.eventsURL(listId: listId) else {
             lastError = "Store Prices backend URL is not set."
             return
@@ -73,11 +74,16 @@ final class IBuyGrocerySSEClient: NSObject, ObservableObject, URLSessionDataDele
                                 didReceive response: URLResponse,
                                 completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-            Task { @MainActor in self.isConnected = true }
+            Task { @MainActor in
+                guard session === self.session else { return }
+                self.isConnected = true
+                self.lastError = nil
+            }
             completionHandler(.allow)
         } else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             Task { @MainActor in
+                guard session === self.session else { return }
                 self.isConnected = false
                 switch code {
                 case 401, 403:
@@ -94,12 +100,18 @@ final class IBuyGrocerySSEClient: NSObject, ObservableObject, URLSessionDataDele
 
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                                 didReceive data: Data) {
-        Task { @MainActor in self.ingest(data) }
+        Task { @MainActor in
+            // Drop bytes from a stream superseded by disconnect()/connect().
+            guard session === self.session else { return }
+            self.ingest(data)
+        }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
                                 didCompleteWithError error: Error?) {
         Task { @MainActor in
+            // A cancelled old session must not flip the state of its replacement.
+            guard session === self.session else { return }
             self.isConnected = false
             if let error = error as NSError?,
                error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {

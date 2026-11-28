@@ -15,6 +15,8 @@ struct GroceryCandidatesSheet: View {
     @State private var storeLinks: [IBGCandidate] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// Quick action currently in flight; disables the bar so taps can't stack up.
+    @State private var runningAction: String?
 
     private let quickActions: [(id: String, label: String, icon: String)] = [
         ("cheaper", "Cheaper", "dollarsign"),
@@ -119,7 +121,11 @@ struct GroceryCandidatesSheet: View {
                         Task { await runQuickAction(action.id) }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: action.icon)
+                            if runningAction == action.id {
+                                ProgressView().controlSize(.mini).tint(Theme.accent)
+                            } else {
+                                Image(systemName: action.icon)
+                            }
                             Text(action.label)
                         }
                         .font(.caption)
@@ -129,6 +135,8 @@ struct GroceryCandidatesSheet: View {
                         .foregroundStyle(Theme.accent)
                         .clipShape(Capsule())
                     }
+                    .disabled(runningAction != nil || isLoading)
+                    .opacity(runningAction != nil && runningAction != action.id ? 0.5 : 1)
                 }
             }
         }
@@ -144,6 +152,8 @@ struct GroceryCandidatesSheet: View {
             async let linksTask  = IBuyGroceryClient.shared.storeLinks(itemId: itemId)
             groups = try await groupsTask
             storeLinks = try await linksTask
+        } catch let error where error.isCancellationError {
+            // Refresh/sheet dismissal cancelled the request — not an error.
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -164,11 +174,16 @@ struct GroceryCandidatesSheet: View {
     }
 
     private func runQuickAction(_ action: String) async {
+        guard runningAction == nil else { return }
+        runningAction = action
+        defer { runningAction = nil }
         do {
             let updated = try await IBuyGroceryClient.shared.quickAction(itemId: itemId, action: action)
             onSelectionChanged(updated)
             // Don't dismiss — the user will want to see the new candidates
             await reload()
+        } catch let error where error.isCancellationError {
+            // ignore
         } catch {
             errorMessage = error.localizedDescription
         }

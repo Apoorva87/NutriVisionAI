@@ -32,33 +32,56 @@ enum AppTimeZone {
 
     /// Today's date string ("yyyy-MM-dd") in the app timezone.
     static func todayString() -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        fmt.timeZone = current
-        return fmt.string(from: Date())
+        formatDate(Date())
     }
 
-    /// Convert an ISO 8601 UTC timestamp to a local date string ("yyyy-MM-dd").
-    static func localDateString(from isoString: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: isoString) else {
-            // Fallback: try without fractional seconds
-            let basic = ISO8601DateFormatter()
-            guard let d = basic.date(from: isoString) else {
-                return String(isoString.prefix(10))
-            }
-            return formatDate(d)
+    /// Convert a meal timestamp to a local date string ("yyyy-MM-dd").
+    static func localDateString(from timestamp: String) -> String {
+        guard let date = parseTimestamp(timestamp) else {
+            return String(timestamp.prefix(10))
         }
         return formatDate(date)
     }
 
     /// Format a Date to "yyyy-MM-dd" in the app timezone.
     static func formatDate(_ date: Date) -> String {
+        fixedFormatter("yyyy-MM-dd").string(from: date)
+    }
+
+    /// Parse a "yyyy-MM-dd" day string as midnight in the app timezone.
+    static func parseDay(_ day: String) -> Date? {
+        fixedFormatter("yyyy-MM-dd").date(from: day)
+    }
+
+    /// Parse a meal `created_at`. Accepts ISO 8601 with fractional seconds,
+    /// ISO 8601 with "Z" or an offset (LocalMealStore), and the server's naive
+    /// "yyyy-MM-dd'T'HH:mm:ss", which is read in the app timezone.
+    static func parseTimestamp(_ timestamp: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: timestamp) { return date }
+        if let date = ISO8601DateFormatter().date(from: timestamp) { return date }
+        return fixedFormatter("yyyy-MM-dd'T'HH:mm:ss").date(from: timestamp)
+    }
+
+    /// Short local time ("6:04 PM") for a meal `created_at`, or nil if unparseable.
+    static func timeString(from timestamp: String) -> String? {
+        guard let date = parseTimestamp(timestamp) else { return nil }
         let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
+        fmt.timeStyle = .short
         fmt.timeZone = current
         return fmt.string(from: date)
+    }
+
+    /// Fixed-format formatter: POSIX locale + Gregorian calendar so SQL-style
+    /// dates stay "2026-11-27" on Buddhist/Japanese-calendar devices.
+    private static func fixedFormatter(_ format: String) -> DateFormatter {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.timeZone = current
+        fmt.dateFormat = format
+        return fmt
     }
 
     /// Current hour (0-23) in the app timezone.
