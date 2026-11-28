@@ -2,8 +2,13 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Any, Dict
 
+import logging
+
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -46,6 +51,40 @@ app = FastAPI(title="NutriSight", lifespan=lifespan)
 
 # --- JSON API (v1) for iOS and API clients ---
 app.include_router(api_router)
+
+_log = logging.getLogger("nutrisight")
+
+
+def _is_api(request: Request) -> bool:
+    return request.url.path.startswith("/api/v1")
+
+
+# Every /api/v1 failure is JSON shaped {"error": "..."} — the contract the iOS
+# APIClient decodes. FastAPI's defaults ({"detail": ...}, text/plain 500s)
+# would surface as an opaque "HTTP 500" in the app.
+@app.exception_handler(StarletteHTTPException)
+async def _api_http_error(request: Request, exc: StarletteHTTPException):
+    if _is_api(request):
+        return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code, headers=exc.headers)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _api_validation_error(request: Request, exc: RequestValidationError):
+    if _is_api(request):
+        first = exc.errors()[0] if exc.errors() else {}
+        field = ".".join(str(part) for part in first.get("loc", ()) if part not in ("query", "body", "path"))
+        message = first.get("msg", "Invalid request")
+        return JSONResponse({"error": "{0}: {1}".format(field, message) if field else message}, status_code=400)
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.exception_handler(Exception)
+async def _api_unhandled_error(request: Request, exc: Exception):
+    _log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    if _is_api(request):
+        return JSONResponse({"error": "Internal server error."}, status_code=500)
+    return PlainTextResponse("Internal Server Error", status_code=500)
 
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")

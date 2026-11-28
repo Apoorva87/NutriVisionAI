@@ -727,9 +727,16 @@ def delete_session(session_token: str) -> None:
     conn.close()
 
 
-def touch_session(session_token: str) -> None:
+def touch_session(session_token: str, expires_at: Optional[str] = None) -> None:
+    """Record activity; when ``expires_at`` is given, slide the expiry forward too."""
     conn = get_connection()
-    conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE session_token = ?", (_now_iso(), session_token))
+    if expires_at:
+        conn.execute(
+            "UPDATE user_sessions SET last_seen_at = ?, expires_at = ? WHERE session_token = ?",
+            (_now_iso(), expires_at, session_token),
+        )
+    else:
+        conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE session_token = ?", (_now_iso(), session_token))
     conn.commit()
     conn.close()
 
@@ -1009,14 +1016,42 @@ def fetch_top_foods(user_name: str, limit: int = 10, user_id: Optional[int] = No
 def delete_meal(meal_id: int, user_id: int) -> bool:
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute(
-        "DELETE FROM meals WHERE id = ? AND user_id = ?",
+    row = cur.execute(
+        "SELECT image_path FROM meals WHERE id = ? AND user_id = ?",
         (int(meal_id), int(user_id)),
-    )
-    deleted = cur.rowcount > 0
+    ).fetchone()
+    if row is None:
+        conn.close()
+        return False
+    # Foreign keys are not enabled (the id-0 fallback user would violate them),
+    # so ON DELETE CASCADE never fires: remove the items explicitly.
+    cur.execute("DELETE FROM meal_items WHERE meal_id = ?", (int(meal_id),))
+    cur.execute("DELETE FROM meals WHERE id = ? AND user_id = ?", (int(meal_id), int(user_id)))
+    image_path = str(row["image_path"] or "")
+    still_used = image_path and cur.execute(
+        "SELECT 1 FROM meals WHERE image_path = ? LIMIT 1", (image_path,)
+    ).fetchone()
     conn.commit()
     conn.close()
-    return deleted
+    if image_path and not still_used:
+        _remove_upload(image_path)
+    return True
+
+
+def _remove_upload(image_path: str) -> None:
+    """Delete an uploaded photo referenced as /uploads/<name>; ignore anything else."""
+    import app.config as config
+
+    prefix = "/uploads/"
+    if not image_path.startswith(prefix):
+        return
+    name = image_path[len(prefix):]
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return
+    try:
+        (config.UPLOAD_DIR / name).unlink()
+    except OSError:
+        pass
 
 
 def update_meal(meal_id: int, user_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:

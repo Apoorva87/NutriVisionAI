@@ -70,8 +70,15 @@ async def log_custom_food(
     except Exception:
         return JSONResponse({"error": "Invalid JSON."}, status_code=400)
 
-    meal_name = str(body.get("meal_name", "Custom Meal")).strip() or "Custom Meal"
-    servings = float(body.get("servings", 1.0))
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Expected a JSON object."}, status_code=400)
+    meal_name = str(body.get("meal_name") or "Custom Meal").strip() or "Custom Meal"
+    try:
+        servings = float(body.get("servings", 1.0))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "servings must be a number."}, status_code=400)
+    if not (0 < servings <= 100):
+        return JSONResponse({"error": "servings must be between 0 and 100."}, status_code=400)
 
     custom_food = fetch_custom_food(custom_food_id, current_user["id"])
     if not custom_food:

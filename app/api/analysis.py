@@ -1,13 +1,10 @@
 """Image analysis API — upload food photos for AI detection."""
 
-import shutil
-import uuid
-from pathlib import Path
-
 from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
-from app.config import UPLOAD_DIR
+from app.api.uploads import discard_upload, save_image_upload
 from app.db import fetch_nutrition_item
 from app.services import RemoteProviderUnavailable, run_analysis
 
@@ -17,17 +14,19 @@ router = APIRouter(prefix="/analysis", tags=["analysis"])
 @router.post("")
 async def analyze_image(image: UploadFile = File(...)) -> JSONResponse:
     """Upload a food image and get detected items with nutrition info."""
-    suffix = Path(image.filename or "upload.jpg").suffix or ".jpg"
-    filename = "{0}{1}".format(uuid.uuid4().hex, suffix)
-    destination = UPLOAD_DIR / filename
-
-    with destination.open("wb") as buffer:
-        shutil.copyfileobj(image.file, buffer)
+    destination = save_image_upload(image)
+    filename = destination.name
 
     try:
         analysis = run_analysis(destination)
     except RemoteProviderUnavailable as exc:
+        discard_upload(destination)
         return JSONResponse({"error": str(exc)}, status_code=503)
+    except (ValidationError, ValueError) as exc:
+        # The vision model returned something outside the schema
+        # (e.g. confidence 85 instead of 0.85).
+        discard_upload(destination)
+        return JSONResponse({"error": "The AI returned an unreadable result: {0}".format(exc)}, status_code=502)
 
     items_payload = []
     for item in analysis.items:
