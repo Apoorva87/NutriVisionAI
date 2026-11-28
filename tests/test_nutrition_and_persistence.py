@@ -1,7 +1,7 @@
 import shutil
 import tempfile
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import unittest
 
@@ -268,8 +268,9 @@ class NutritionPersistenceTests(unittest.TestCase):
         self.assertIsNone(db.fetch_nutrition_item_by_id(item_id))
 
     def test_user_specific_trends_and_top_foods_aggregate_by_day(self) -> None:
-        today = date(2026, 3, 17).isoformat()
-        yesterday = date(2026, 3, 16).isoformat()
+        # Relative dates: history is a "last N calendar days" window.
+        today = date.today().isoformat()
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
 
         rice = calculate_item_nutrition("rice", 180)
         chicken = calculate_item_nutrition("chicken breast", 150)

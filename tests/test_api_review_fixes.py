@@ -210,6 +210,18 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(day, datetime.now().date().isoformat())
         self.assertEqual(meals[0]["meal_name"], "Lunch")
 
+    def test_history_window_is_calendar_days(self):
+        headers = self._login()
+        old = (datetime.now() - timedelta(days=10)).replace(microsecond=0).isoformat()
+        self._create_meal(headers, created_at=old)
+        self._create_meal(headers)
+        history = self.client.get("/api/v1/history?days=7", headers=headers).json()
+        # The 10-day-old meal is outside a 7-day window even though only two
+        # days have meals at all.
+        self.assertEqual(len(history["trends"]), 1)
+        self.assertEqual(list(history["grouped_meals"]), [datetime.now().date().isoformat()])
+        self.assertEqual(len(self.client.get("/api/v1/history?days=14", headers=headers).json()["trends"]), 2)
+
     # -- uploads -------------------------------------------------------------
     def test_upload_extension_is_forced_to_an_image_type(self):
         from app.schemas import AnalysisResult, NutritionTotals

@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -961,35 +961,42 @@ def fetch_daily_trends(user_name: str, days: int = 14, user_id: Optional[int] = 
             ROUND(COALESCE(SUM(total_carbs_g), 0), 1) AS carbs_g,
             ROUND(COALESCE(SUM(total_fat_g), 0), 1) AS fat_g
         FROM meals
-        WHERE {0}
+        WHERE {0} AND date(created_at) >= ?
         GROUP BY date(created_at)
         ORDER BY day DESC
-        LIMIT ?
         """.format(clause),
-        params + (days,),
+        params + (_window_start(days),),
     ).fetchall()
     conn.close()
     return [dict(row) for row in rows]
 
 
+def _window_start(days: int) -> str:
+    """First day of a "last N calendar days" window that includes today."""
+    return (date.today() - timedelta(days=max(1, int(days)) - 1)).isoformat()
+
+
 def fetch_meals_grouped_by_day(user_name: str, days: int = 14, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     trends = fetch_daily_trends(user_name, days, user_id=user_id)
+    if not trends:
+        return []
     conn = get_connection()
-    grouped = []
     clause, params = user_lookup_clause(user_name, user_id)
-    for trend in trends:
-        meals = conn.execute(
-            """
-            SELECT * FROM meals
-            WHERE {0} AND date(created_at) = ?
-            ORDER BY created_at DESC
-            """.format(clause),
-            params + (trend["day"],),
-        ).fetchall()
-        grouped.append({"day": trend["day"], "summary": trend, "meals": [dict(row) for row in meals]})
+    # One query for the whole window instead of one per day (ISSUES #18).
+    rows = conn.execute(
+        """
+        SELECT * FROM meals
+        WHERE {0} AND date(created_at) >= ?
+        ORDER BY created_at DESC
+        """.format(clause),
+        params + (_window_start(days),),
+    ).fetchall()
     conn.close()
-    return grouped
-
+    by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        meal = dict(row)
+        by_day.setdefault(str(meal["created_at"])[:10], []).append(meal)
+    return [{"day": t["day"], "summary": t, "meals": by_day.get(t["day"], [])} for t in trends]
 
 def fetch_top_foods(user_name: str, limit: int = 10, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     conn = get_connection()
