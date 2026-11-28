@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate the NutriVision app icon ("macro aperture").
 
-Concept: a six-blade camera aperture whose blades carry the app's three macro
-gradients (protein / fat / carbs), opening onto a plate of food. The camera
-iris doubles as a macro ring -- "see your meal, see its macros".
+Concept: a thin six-blade camera aperture whose blades carry the app's three
+macro gradients (protein / fat / carbs), opening onto a place setting -- a
+burger on a plate with a fork and spoon. The camera iris doubles as a macro
+ring -- "see your meal, see its macros".
 
 The geometry is computed here (not hand-drawn) so the blades always tile the
 lens exactly: each blade is bounded by one hexagon edge extended out to the
@@ -36,10 +37,25 @@ WEB_TOUCH = ROOT / "app" / "static" / "apple-touch-icon.png"
 
 SIZE = 1024
 CX = CY = SIZE / 2
-R_OPEN = 236      # circumradius of the hexagonal opening
-R_LENS = 396      # outer radius of the blade ring
-R_BARREL = 424    # outer radius of the lens barrel
-HEX_ROT = -8      # degrees; a slight twist reads as "in motion"
+HEX_ROT = -90     # pointy top: flat left/right sides
+
+# Two compositions. "outside": the thin aperture is the plate's rim and a fork
+# and knife flank it like a place setting. "inside": a wide aperture frames a
+# plate with fork and spoon beside it inside the lens.
+LAYOUTS = {
+    "outside": dict(R_OPEN=290, R_LENS=328, R_BARREL=346, PLATE_R=244, BURGER_SCALE=1.32,
+                    CUTLERY="outside", CUTLERY_X=418, CUTLERY_SCALE=1.5),
+    "inside": dict(R_OPEN=356, R_LENS=410, R_BARREL=430, PLATE_R=186, BURGER_SCALE=1.0,
+                   CUTLERY="inside", CUTLERY_X=250, CUTLERY_SCALE=1.0),
+}
+DEFAULT_LAYOUT = "outside"
+R_OPEN = R_LENS = R_BARREL = PLATE_R = CUTLERY_X = 0
+BURGER_SCALE = CUTLERY_SCALE = 1.0
+CUTLERY = "outside"
+
+
+def use_layout(name: str) -> None:
+    globals().update(LAYOUTS[name])
 
 # Blade colours follow the in-app macro gradients (Theme.swift), ordered so
 # neighbouring blades blend: protein -> fat -> carbs -> back to protein.
@@ -108,7 +124,7 @@ def aperture() -> tuple[str, str]:
         seg = f'x1="{f(v[0])}" y1="{f(v[1])}" x2="{f(p0[0])}" y2="{f(p0[1])}"'
         body.append(
             f'<g clip-path="url(#bladeClip{(k - 1) % 6})"><line {seg} stroke="#000" '
-            f'stroke-opacity=".5" stroke-width="40" filter="url(#seamBlur)"/></g>'
+            f'stroke-opacity=".5" stroke-width="26" filter="url(#seamBlur)"/></g>'
         )
         body.append(
             f'<g clip-path="url(#bladeClip{k})"><line {seg} stroke="#fff" '
@@ -124,104 +140,116 @@ def aperture() -> tuple[str, str]:
     return "\n".join(defs), "\n".join(body), hexagon
 
 
-AVOCADO_SKIN = (
-    "M0 -84 C27 -84 38 -54 46 -28 C54 -4 64 12 64 36 C64 70 35 90 0 90 "
-    "C-35 90 -64 70 -64 36 C-64 12 -54 -4 -46 -28 C-38 -54 -27 -84 0 -84 Z"
-)
-LEAF = "M0 0 C26 -34 74 -40 112 -6 C74 26 28 26 0 0 Z"
+# Utensil handle shared by fork and spoon (local coords, y grows downwards).
+HANDLE = ("M-7 {top} L7 {top} C9 20 13 80 13 138 C13 155 7 164 0 164 "
+          "C-7 164 -13 155 -13 138 C-13 80 -9 20 -7 {top} Z")
+
+
+def burger() -> str:
+    """Side-view burger, centred on (0, 0) in local coordinates."""
+    seeds = [(-62, -74, -25), (-18, -92, 8), (30, -88, -14), (72, -64, 22),
+             (-92, -44, -38), (8, -58, 0), (52, -36, 16), (-40, -46, 30)]
+    seed_svg = "".join(
+        f'<ellipse cx="{x}" cy="{y}" rx="9" ry="4.8" transform="rotate({r} {x} {y})" fill="#fff7e2"/>'
+        for x, y, r in seeds
+    )
+    # Lettuce: a frilly band whose lower edge is a run of small scallops.
+    frill = " ".join(f"Q{f(x + 9)} 22 {f(x + 18)} 10" for x in range(-134, 134, 18))
+    lettuce = f"M-138 -10 L138 -10 L136 10 L-134 10 {frill}".replace("L-134 10 Q", "L-134 10 Q")
+    lettuce = (f"M-138 -10 L138 -10 Q140 4 134 10 "
+               + " ".join(f"Q{f(x - 9)} 24 {f(x - 18)} 10" for x in range(134, -134, -18))
+               + " Q-142 4 -138 -10 Z")
+    cheese = ("M-130 6 L130 6 L130 22 L104 22 L92 46 L80 22 L18 22 L4 52 L-10 22 "
+              "L-70 22 L-84 42 L-98 22 L-130 22 Z")
+    return f"""
+<ellipse cx="0" cy="104" rx="134" ry="15" fill="#000" opacity=".28" filter="url(#soft)"/>
+<path d="M-118 52 L118 52 L118 74 Q118 102 90 102 L-90 102 Q-118 102 -118 74 Z" fill="url(#bunLow)"/>
+<rect x="-128" y="12" width="256" height="46" rx="23" fill="url(#patty)"/>
+<path d="M-112 30 h18 M-60 40 h22 M10 30 h24 M70 42 h20" stroke="#3a1c0c" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+<path d="{cheese}" fill="url(#cheese)" stroke-linejoin="round"/>
+<path d="{lettuce}" fill="url(#lettuce)"/>
+<path d="M-126 -14 C-126 -80 -72 -114 0 -114 C72 -114 126 -80 126 -14 Q126 -2 112 -2 L-112 -2 Q-126 -2 -126 -14 Z" fill="url(#bunTop)"/>
+<ellipse cx="-58" cy="-84" rx="34" ry="12" transform="rotate(-24 -58 -84)" fill="#fff" opacity=".28"/>
+{seed_svg}
+"""
+
+
+def fork() -> str:
+    tines = "".join(
+        f'<rect x="{f(-21.5 + i * 12)}" y="-164" width="7" height="68" rx="3.5"/>' for i in range(4)
+    )
+    head = "M-21.5 -104 L21.5 -104 L21.5 -86 C21.5 -64 10 -56 7 -40 L-7 -40 C-10 -56 -21.5 -64 -21.5 -86 Z"
+    return f'<g fill="url(#silver)">{tines}<path d="{head}"/><path d="{HANDLE.format(top=-44)}"/></g>'
+
+
+def knife() -> str:
+    blade = ("M-11 -40 L-11 -150 Q-11 -166 3 -163 Q24 -152 24 -72 L24 -40 Q24 -34 16 -34 "
+             "L-6 -34 Q-11 -34 -11 -40 Z")
+    return (
+        f'<g fill="url(#silver)"><path d="{blade}"/><path d="{HANDLE.format(top=-38)}"/></g>'
+        '<path d="M14 -150 Q20 -120 20 -60" stroke="#fff" stroke-width="4" fill="none" '
+        'stroke-linecap="round" opacity=".6"/>'
+    )
+
+
+def spoon() -> str:
+    return (
+        '<g fill="url(#silver)">'
+        '<ellipse cx="0" cy="-112" rx="30" ry="50"/>'
+        f'<path d="{HANDLE.format(top=-66)}"/></g>'
+        '<ellipse cx="-6" cy="-118" rx="16" ry="32" fill="#fff" opacity=".45"/>'
+    )
 
 
 def plate_and_food() -> tuple[str, str]:
     defs = """
 <radialGradient id="plate" cx="46%" cy="40%" r="62%">
   <stop offset="0" stop-color="#ffffff"/><stop offset=".78" stop-color="#f3efe8"/>
-  <stop offset="1" stop-color="#d9d2c7"/></radialGradient>
+  <stop offset="1" stop-color="#d6cfc4"/></radialGradient>
 <radialGradient id="well" cx="50%" cy="45%" r="55%">
-  <stop offset="0" stop-color="#fbf9f5"/><stop offset="1" stop-color="#ebe5db"/></radialGradient>
-<radialGradient id="flesh" cx="50%" cy="58%" r="60%">
-  <stop offset="0" stop-color="#f4f7b5"/><stop offset=".55" stop-color="#cfe47a"/>
-  <stop offset="1" stop-color="#7fb04a"/></radialGradient>
-<radialGradient id="pit" cx="38%" cy="34%" r="70%">
-  <stop offset="0" stop-color="#c98a52"/><stop offset=".6" stop-color="#8a4b24"/>
-  <stop offset="1" stop-color="#5e2f14"/></radialGradient>
-<radialGradient id="tomato" cx="36%" cy="32%" r="72%">
-  <stop offset="0" stop-color="#ff8a7a"/><stop offset=".45" stop-color="#ef4444"/>
-  <stop offset="1" stop-color="#991b1b"/></radialGradient>
-<linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
-  <stop offset="0" stop-color="#4ade80"/><stop offset="1" stop-color="#15803d"/></linearGradient>
-<radialGradient id="yolk" cx="40%" cy="36%" r="70%">
-  <stop offset="0" stop-color="#fde68a"/><stop offset=".6" stop-color="#fbbf24"/>
-  <stop offset="1" stop-color="#d97706"/></radialGradient>
+  <stop offset="0" stop-color="#fbf9f5"/><stop offset="1" stop-color="#ece6dc"/></radialGradient>
+<linearGradient id="bunTop" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#fcc46a"/><stop offset=".6" stop-color="#f0a040"/>
+  <stop offset="1" stop-color="#d4812a"/></linearGradient>
+<linearGradient id="bunLow" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#f7b555"/><stop offset="1" stop-color="#c9772a"/></linearGradient>
+<linearGradient id="patty" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#8a5030"/><stop offset="1" stop-color="#4a2414"/></linearGradient>
+<linearGradient id="cheese" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#fde047"/><stop offset="1" stop-color="#f5b30b"/></linearGradient>
+<linearGradient id="lettuce" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#6ee7a0"/><stop offset="1" stop-color="#16a34a"/></linearGradient>
+<linearGradient id="silver" x1="0" y1="0" x2="1" y2="0">
+  <stop offset="0" stop-color="#cbd5e1"/><stop offset=".45" stop-color="#f8fafc"/>
+  <stop offset="1" stop-color="#94a3b8"/></linearGradient>
 """
-
-    def tomato(x: float, y: float, r: float, rot: float) -> str:
-        calyx = " ".join(
-            f"{f(r * 0.34 * math.cos(math.radians(a)))},{f(r * 0.34 * math.sin(math.radians(a)))} "
-            f"{f(r * 0.1 * math.cos(math.radians(a + 36)))},{f(r * 0.1 * math.sin(math.radians(a + 36)))}"
-            for a in range(-90, 270, 72)
-        )
+    def utensil(x: float, shape: str) -> str:
+        place = f"translate({f(x)} {CY}) scale({CUTLERY_SCALE})"
+        shadow = shape.replace("url(#silver)", "#000").replace('fill="#fff"', 'fill="#000"').replace('stroke="#fff"', 'stroke="#000"')
         return (
-            f'<g transform="translate({f(x)} {f(y)})">'
-            f'<circle r="{f(r)}" cy="5" fill="#000" opacity=".18" filter="url(#soft)"/>'
-            f'<circle r="{f(r)}" fill="url(#tomato)"/>'
-            f'<ellipse cx="{f(-r * .32)}" cy="{f(-r * .38)}" rx="{f(r * .22)}" ry="{f(r * .13)}" '
-            f'transform="rotate(-35 {f(-r * .32)} {f(-r * .38)})" fill="#fff" opacity=".55"/>'
-            f'<g transform="translate({f(r * .18)} {f(-r * .2)}) rotate({rot})">'
-            f'<polygon points="{calyx}" fill="#16a34a"/></g></g>'
+            f'<g transform="translate(6 12)" opacity=".5" filter="url(#soft)">'
+            f'<g transform="{place}">{shadow}</g></g>'
+            f'<g transform="{place}">{shape}</g>'
         )
 
-    def leaf(x: float, y: float, rot: float, s: float) -> str:
-        return (
-            f'<g transform="translate({f(x)} {f(y)}) rotate({rot}) scale({s})">'
-            f'<path d="{LEAF}" fill="url(#leaf)"/>'
-            f'<path d="M4 0 C40 -6 76 -6 104 -6" stroke="#bbf7d0" stroke-opacity=".75" '
-            f'stroke-width="3.5" fill="none" stroke-linecap="round"/></g>'
-        )
-
-    def lemon(x: float, y: float, r: float) -> str:
-        # A citrus wheel's radial segments rhyme with the aperture blades.
-        segs = []
-        for i in range(8):
-            a0, a1 = math.radians(i * 45 + 5), math.radians(i * 45 + 40)
-            ri, ro = r * 0.12, r * 0.74
-            segs.append(
-                f'<path d="M{f(ri * math.cos(a0))} {f(ri * math.sin(a0))} '
-                f'L{f(ro * math.cos(a0))} {f(ro * math.sin(a0))} '
-                f'A{f(ro)} {f(ro)} 0 0 1 {f(ro * math.cos(a1))} {f(ro * math.sin(a1))} '
-                f'L{f(ri * math.cos(a1))} {f(ri * math.sin(a1))} Z" fill="#fde047"/>'
-            )
-        return (
-            f'<g transform="translate({f(x)} {f(y)})">'
-            f'<circle r="{f(r)}" cy="5" fill="#000" opacity=".16" filter="url(#soft)"/>'
-            f'<circle r="{f(r)}" fill="#eab308"/>'
-            f'<circle r="{f(r * .86)}" fill="#fefce8"/>'
-            + "".join(segs) + "</g>"
-        )
-
-    body = f"""
-<circle cx="{CX}" cy="{CY + 10}" r="196" fill="#000" opacity=".45" filter="url(#soft)"/>
-<circle cx="{CX}" cy="{CY}" r="196" fill="url(#plate)"/>
-<circle cx="{CX}" cy="{CY}" r="150" fill="url(#well)"/>
-<circle cx="{CX}" cy="{CY}" r="150" fill="none" stroke="#d6cec2" stroke-width="3"/>
-{lemon(CX - 92, CY + 96, 40)}
-{leaf(CX + 6, CY - 70, -28, 1.0)}
-{leaf(CX + 14, CY - 52, 14, 0.82)}
-<g transform="translate({CX - 52} {CY + 8}) rotate(-24)">
-  <path d="{AVOCADO_SKIN}" fill="#000" opacity=".2" transform="translate(4 8)" filter="url(#soft)"/>
-  <path d="{AVOCADO_SKIN}" fill="#2f5d1f"/>
-  <path d="{AVOCADO_SKIN}" fill="url(#flesh)" transform="translate(0 6) scale(.86)"/>
-  <circle cy="34" r="30" fill="url(#pit)"/>
-  <ellipse cx="-9" cy="24" rx="9" ry="5.5" fill="#fff" opacity=".35" transform="rotate(-30 -9 24)"/>
-</g>
-{tomato(CX + 78, CY + 40, 36, 10)}
-{tomato(CX + 40, CY + 96, 31, -20)}
+    well = PLATE_R * 0.79
+    food = f"""
+<circle cx="{CX}" cy="{CY + 12}" r="{PLATE_R}" fill="#000" opacity=".5" filter="url(#soft)"/>
+<circle cx="{CX}" cy="{CY}" r="{PLATE_R}" fill="url(#plate)"/>
+<circle cx="{CX}" cy="{CY}" r="{f(well)}" fill="url(#well)"/>
+<circle cx="{CX}" cy="{CY}" r="{f(well)}" fill="none" stroke="#d6cec2" stroke-width="3"/>
+<g transform="translate({CX} {CY + 8 * BURGER_SCALE}) scale({BURGER_SCALE})">{burger()}</g>
 """
-    return defs, body
+    second = knife() if CUTLERY == "outside" else spoon()
+    cutlery = utensil(CX - CUTLERY_X, fork()) + utensil(CX + CUTLERY_X, second)
+    return defs, food, cutlery
 
 
 def build_svg() -> str:
     blade_defs, blades, hexagon = aperture()
-    food_defs, food = plate_and_food()
+    food_defs, food, cutlery = plate_and_food()
+    inside_cutlery = cutlery if CUTLERY == "inside" else ""
+    outside_cutlery = cutlery if CUTLERY == "outside" else ""
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{SIZE}" height="{SIZE}" viewBox="0 0 {SIZE} {SIZE}">
 <title>NutriVision</title>
 <defs>
@@ -243,8 +271,8 @@ def build_svg() -> str:
 <radialGradient id="sheen" cx="32%" cy="24%" r="70%">
   <stop offset="0" stop-color="#fff" stop-opacity=".28"/>
   <stop offset=".5" stop-color="#fff" stop-opacity="0"/></radialGradient>
-<filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="{SIZE}" height="{SIZE}"><feGaussianBlur stdDeviation="9"/></filter>
-<filter id="seamBlur" filterUnits="userSpaceOnUse" x="0" y="0" width="{SIZE}" height="{SIZE}"><feGaussianBlur stdDeviation="7"/></filter>
+<filter id="soft" filterUnits="userSpaceOnUse" x="-{SIZE}" y="-{SIZE}" width="{3 * SIZE}" height="{3 * SIZE}"><feGaussianBlur stdDeviation="9"/></filter>
+<filter id="seamBlur" filterUnits="userSpaceOnUse" x="0" y="0" width="{SIZE}" height="{SIZE}"><feGaussianBlur stdDeviation="5"/></filter>
 <filter id="glowBlur" filterUnits="userSpaceOnUse" x="0" y="0" width="{SIZE}" height="{SIZE}"><feGaussianBlur stdDeviation="28"/></filter>
 <clipPath id="lens"><circle cx="{CX}" cy="{CY}" r="{R_LENS}"/></clipPath>
 <clipPath id="hex"><polygon points="{hexagon}"/></clipPath>
@@ -263,9 +291,11 @@ def build_svg() -> str:
 <polygon points="{hexagon}" fill="url(#opening)"/>
 <g clip-path="url(#hex)">
 {food}
+{inside_cutlery}
 </g>
 <polygon points="{hexagon}" fill="none" stroke="#0b0713" stroke-width="6" stroke-linejoin="round"/>
 <circle cx="{CX}" cy="{CY}" r="{R_LENS}" fill="url(#sheen)" pointer-events="none"/>
+{outside_cutlery}
 </svg>
 """
 
@@ -311,9 +341,11 @@ def render_png(svg: str, out: Path, size: int) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--svg-only", action="store_true")
+    ap.add_argument("--layout", choices=sorted(LAYOUTS), default=DEFAULT_LAYOUT)
     ap.add_argument("--out", type=Path, help="Write only a 1024px preview PNG here.")
     args = ap.parse_args()
 
+    use_layout(args.layout)
     svg = build_svg()
     SVG_OUT.parent.mkdir(parents=True, exist_ok=True)
     SVG_OUT.write_text(svg)
